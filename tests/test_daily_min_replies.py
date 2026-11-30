@@ -135,3 +135,18 @@ def test_the_setting_is_checked(setup):
         with pytest.raises(ValueError, match='每天至少说几次'):
             store.upsert_scope({'id': GROUP, 'daily_min_replies': bad})
     assert store.upsert_scope({'id': 'qq:group:303'})['daily_min_replies'] == 0
+
+
+def test_the_settings_page_saves_it_through_the_api(tmp_path):
+    from fastapi.testclient import TestClient
+    from shiori.api import create_app
+    from auth_helpers import password_login
+    app = create_app(tmp_path / 'api', start_workers=False)
+    with TestClient(app) as client:
+        password_login(client, app)
+        saved = client.put('/api/scopes/' + GROUP, json={'daily_min_replies': 10})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()['daily_min_replies'] == 10
+        for bad in (51, -1, '10', True):
+            assert client.put('/api/scopes/' + GROUP, json={'daily_min_replies': bad}).status_code == 400
+        assert client.put('/api/scopes/' + GROUP, json={'daily_min_replies': 0}).json()['daily_min_replies'] == 0
