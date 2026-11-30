@@ -10,8 +10,16 @@ function personaProfileFields(item = null) {
   return `<details class="details" data-full><summary>角色资料（选填）</summary><p class="help-caption">留空不会补写。资料随人格统一使用，不改变权限或真实定位。</p><div class="form-grid">${Object.entries({residence:"居住地 / 活动地点",occupation:"职业 / 身份",age:"年龄",birthday:"生日",routine:"日常作息",background:"背景经历",relationship:"与用户的关系及称呼"}).map(([key,title])=>field("profile_"+key,title,item?.profile?.[key] || "","text","可留空","maxlength=\"500\"")).join("")}</div></details>`;
 }
 
+// 群聊提示词 / 私聊提示词: a persona that never set one shows (and uses) the default.
+function chatPromptField(name,title,kind,item = null) {
+  const fallback = state.boot?.chat_prompt_defaults?.[kind] ?? "";
+  const where = kind === "group" ? "QQ 群" : "QQ 私聊";
+  return textarea(name,title,item?.[name] ?? fallback,`在${where}里回复时接在人格设定后面，只管怎么说话，不决定要不要开口；清空表示不用。`,"rows=\"4\" maxlength=\"2000\"")
+    + `<div class="field full">${button("恢复默认" + title,"restore-chat-prompt","ghost small","refresh",`data-field="${name}" data-kind="${kind}"`)}</div>`;
+}
+
 function personaModal(item = null) {
-  openModal(item ? "打磨它的性格" : "创造一个新人格","给它稳定的性格、表达方式，以及对待人的态度。",`<div class="form-grid">${field("name","人格名称",item?.name || "","text","","required maxlength=\"100\"")}${field("color","代表颜色",/^#[0-9a-f]{6}$/i.test(item?.color || "") ? item.color : "#39c5bb","color")}${personaProfileFields(item)}${textarea("description","一句话介绍",item?.description || "","例如：说话简短，偶尔开玩笑。","maxlength=\"1000\"")}${textarea("system_prompt","人格与表达规则",item?.system_prompt || "","描述它怎样回应、怎样陪伴、什么时候少说。","required rows=\"7\" maxlength=\"6000\"")}${textarea("interests","兴趣主题",(item?.interests || []).join("\n"),"每行一个主题，例如动画、音乐。探索只使用这些公开主题，不发送聊天记录。","maxlength=\"1500\" rows=\"3\"")}</div>${toggle("exploration_enabled","允许这个人格定期探索","还需要在全局开启定期探索。新资料进入人格知识库，不自动发往聊天。",item?.exploration_enabled ?? false)}`,"persona",item);
+  openModal(item ? "打磨它的性格" : "创造一个新人格","给它稳定的性格、表达方式，以及对待人的态度。",`<div class="form-grid">${field("name","人格名称",item?.name || "","text","","required maxlength=\"100\"")}${field("color","代表颜色",/^#[0-9a-f]{6}$/i.test(item?.color || "") ? item.color : "#39c5bb","color")}${personaProfileFields(item)}${textarea("description","一句话介绍",item?.description || "","例如：说话简短，偶尔开玩笑。","maxlength=\"1000\"")}${textarea("system_prompt","人格与表达规则",item?.system_prompt || "","描述它怎样回应、怎样陪伴、什么时候少说。","required rows=\"7\" maxlength=\"6000\"")}${chatPromptField("group_prompt","群聊提示词","group",item)}${chatPromptField("private_prompt","私聊提示词","private",item)}${textarea("interests","兴趣主题",(item?.interests || []).join("\n"),"每行一个主题，例如动画、音乐。探索只使用这些公开主题，不发送聊天记录。","maxlength=\"1500\" rows=\"3\"")}</div>${toggle("exploration_enabled","允许这个人格定期探索","还需要在全局开启定期探索。新资料进入人格知识库，不自动发往聊天。",item?.exploration_enabled ?? false)}`,"persona",item);
   window.ShioriFeatures.personaExtras(item);
   $("#modal .modal-body").insertAdjacentHTML("afterbegin",`<div class="notice">${icon("spark")}<p>也可以从作品角色或已有语料生成一个人格草稿。</p><button type="button" data-action="start-distill">蒸馏人格</button></div>`);
 }
