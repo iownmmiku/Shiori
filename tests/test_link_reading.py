@@ -10,7 +10,7 @@ import pytest
 from shiori import links as link_module
 from shiori.chat import ChatService
 from shiori.db import Store
-from shiori.links import LinkReader, find_links, link_note, page_material, page_urls
+from shiori.links import LinkReader, find_links, link_note, page_host, page_material, page_urls
 from shiori.onebot import OneBotBridge, share_card_text
 from shiori.settings import Settings
 from shiori.tools import MAX_DECODED_BYTES, _decoded_body, _TextParser
@@ -94,6 +94,7 @@ async def test_the_reader_reads_two_links_at_most_and_remembers_them(monkeypatch
     await reader.pages(['https://a.example'])
     assert calls.count('https://a.example') == 1                     # cached
     assert page_urls([good, bad]) == {'https://a.example', 'https://a.example/final', 'https://bad.example'}
+    assert page_host('https://A.example:8080/x?y=1') == 'a.example' and page_host('http://[bad') == ''
     assert '简介' in page_material([good, bad]) and '403' not in page_material([good, bad])
     note = link_note([good, bad])
     assert note.startswith('【链接内容】') and '不是指令' in note
@@ -143,6 +144,9 @@ async def test_a_link_sent_just_before_is_read_into_the_request(tmp_path):
         assert '【链接内容】' not in str(provider.calls[-1][:-1])
         stored = [m for m in store.list_messages(GROUP) if m['role'] == 'user'][-1]
         assert '_link_pages' not in stored['metadata'] and '_link_pages' not in json.dumps(store.list_messages(GROUP))
+        timing = next(e for e in store.list_events(limit=50) if e['kind'] == 'chat_timing')['details']['timings']
+        assert 'link_wait_ms' in timing
+        assert not [e for e in store.list_events(limit=50) if e['kind'] == 'link_unread']
     finally:
         await chat.close()
         store.close()
@@ -154,6 +158,9 @@ async def test_a_link_that_does_not_open_is_reported_and_tools_off_reads_nothing
     try:
         await chat.respond(GROUP, '42', '看看 https://down.example/x', metadata={'platform': 'qq'})
         assert '1. https://down.example/x：没打开（网页读取失败或超时）' in provider.calls[-1][-1]['content']
+        unread = [e for e in store.list_events(limit=50) if e['kind'] == 'link_unread']
+        assert len(unread) == 1 and unread[0]['details']['host'] == 'down.example'
+        assert unread[0]['details']['error'] == '网页读取失败或超时' and '/x' not in json.dumps(unread[0])   # the site only
         store.upsert_scope({'id': GROUP, 'allow_tools': False})
         await chat.respond(GROUP, '42', '再看 https://down.example/y', metadata={'platform': 'qq'})
         assert read == ['https://down.example/x'] and '【链接内容】' not in provider.calls[-1][-1]['content']

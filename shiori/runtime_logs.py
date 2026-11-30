@@ -17,7 +17,7 @@ KIND_LABELS = {
     'qq_debounce': '消息合并', 'qq_suppressed': '停止发送', 'qq_reply_timing': '回复耗时', 'qq_rate_limited': '群限速',
     'qq_feedback': '失败提示', 'qq_echo': '跟着复读', 'qq_image_error': '图片读取', 'qq_error': 'QQ 错误', 'qq_protocol_error': '协议错误',
     'planner_timing': '回复判断', 'planner_prescreen': '快速预筛', 'planner_local_skip': '本地跳过', 'planner_feedback': '接话反馈', 'jargon_digest': '待审提醒', 'topic_starter': '主动开话题', 'topic_starter_error': '开话题失败', 'planner_error': '判断失败', 'planner_format_retry': '格式重试', 'planner_batch_error': '集中判断失败',
-    'chat_timing': '生成回复', 'model': '备用模型', 'model_output_budget': '输出额度', 'model_stream_incomplete': '流中断',
+    'chat_timing': '生成回复', 'link_unread': '链接没打开','model': '备用模型', 'model_output_budget': '输出额度', 'model_stream_incomplete': '流中断',
     'model_call': '模型调用', 'memory_use': '使用记忆', 'memory_cursor': '整理进度', 'memory_extract_attempt': '开始整理',
     'memory_extract_result': '整理结果', 'memory_error': '整理失败', 'social': '黑话学习', 'social_error': '学习失败',
     'stickers': '收集表情', 'stickers_error': '收集失败', 'stickers_skipped': '未收集', 'stickers_retry': '识图重试',

@@ -19,7 +19,7 @@ from .timeparse import parse_due, calendar_fields, format_due
 from .timezones import (current_time_context, clock_instruction, ingress_times, message_anchor,
                         message_time_context, message_time_label, message_time_reference, utc_timestamp)
 from .tools import calculate, read_public
-from .links import LOOKBACK_SECONDS, LinkReader, find_links, link_note, page_material, page_urls
+from .links import LOOKBACK_SECONDS, LinkReader, find_links, link_note, page_host, page_material, page_urls
 from .search import SearchService
 from .memory import MemoryEngine, SemanticBudget
 from .memory_events import episode_prompt_text
@@ -700,8 +700,13 @@ class ChatService:
                     reading.cancel()
                 raise
             if reading:
-                pages = await reading
+                with measure('link_wait_ms'):   # what reading added after recall
+                    pages = await reading
                 metadata = dict(metadata, _link_pages=pages, _link_urls=sorted(set(links) | page_urls(pages)))
+                for page in pages:
+                    if page.get('error'):
+                        self.store.add_event('link_unread', '回复前读链接没打开', scope_id=scope_id,
+                                             host=page_host(page['url']), error=page['error'])
             jargon = self.social.match_jargon(scope_id, text, 6) if scope.get('dictionary_understand', True) else []
             expressions = self.social.expression_context(scope_id, text, 3)
             versions = self._memory_versions(memories)
