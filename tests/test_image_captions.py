@@ -83,7 +83,7 @@ async def test_a_group_picture_is_described_once_per_content(store):
     assert await captions.start(first) == ['一只猫趴在键盘上']
     assert captions.get(first['id']) == ['一只猫趴在键盘上']
     sent, options = vision.calls[0]
-    assert options['purpose'] == 'image_caption' and options['max_tokens'] == 120 and options['config']['vision'] is True
+    assert options['purpose'] == 'image_caption' and options['max_tokens'] == ic.CAPTION_MAX_TOKENS >= 800 and options['config']['vision'] is True
     assert sent[1]['content'][0]['image_url']['url'].startswith('data:image/png;base64,') and '看这个' not in json.dumps(sent, ensure_ascii=False)
     # The same picture again, from someone else: no second call.
     again = picture(store, 'https://img.test/cat.png', user='404')
