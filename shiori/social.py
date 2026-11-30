@@ -27,6 +27,13 @@ PLANNER_MAX_TOKENS = 1024  # room for a model that reasons before its JSON
 # A reasoning model used most of 900 tokens thinking and returned nothing for
 # about two jargon passes in three; the answer itself stays small.
 JARGON_MAX_TOKENS = 3000
+# A failed jargon pass (on the server, 427 of 1211 in ten days spent the whole
+# budget thinking and returned nothing) delays the group's next automatic pass
+# by JARGON_BACKOFF_SECONDS, doubling with each failure in a row up to
+# JARGON_BACKOFF_MAX_SECONDS; a pass that finishes clears it. A pass that ran
+# out of budget also counts its candidates as looked at, so the same batch is
+# not sent again until it gains new uses.
+JARGON_BACKOFF_SECONDS, JARGON_BACKOFF_MAX_SECONDS = 600.0, 3 * 3600.0
 # Unprompted speech must clear a threshold set by the eagerness slider:
 # 95 at eagerness 0, 45 at 100. Each unprompted reply raises it by
 # REFRACTORY_BOOST, halving every REFRACTORY_HALF_LIFE seconds, so one
@@ -329,6 +336,7 @@ class SocialEngine:
         self._last_gate = {}
         self._planner_failures = {}
         self._last_reply = {}
+        self._jargon_backoff = {}  # scope -> {'count': failures in a row, 'until': monotonic time}
         self._said_today = {}  # scope -> (local date, her messages today, when counted)
         # Delivered replies per group: every reply, and those the bot chose
         # to make unprompted. The latter are capped per time window.
@@ -443,6 +451,8 @@ class SocialEngine:
             if not enabled:
                 continue
             counts[scope_id] += 1
+            if lock_key == scope_id and time.monotonic() < self._jargon_backoff.get(scope_id, {}).get('until', 0):
+                continue
             if (counts[scope_id] >= 12 and time.monotonic() - last.get(scope_id, -float('inf')) >= 180
                     and cfg.get('base_url') and cfg.get('model') and self.provider is not None and not self._locks[lock_key].locked()):
                 counts[scope_id] = 0
@@ -867,7 +877,11 @@ class SocialEngine:
                 details['termination_reason'] = ('planner_deadline' if expired
                                                  else 'provider_timeout')
             trace['termination_reason'] = details.get('termination_reason', code)
-        if passive and code not in ('content_filter', 'output_limit'):
+        # A miscopied message ID or a spent output budget is the model's slip on this one batch,
+        # not a failing service: the next batch is judged as usual. (On the server 95 of about
+        # 600 backoffs in ten days came from a miscopied ID.) Answers that are not JSON at all
+        # still back off: that usually means a model that cannot follow the format.
+        if passive and code not in ('content_filter', 'output_limit', 'target_mismatch'):
             failures = getattr(self, '_planner_failures', {})
             count = min(8, failures.get(scope_id, {}).get('count', 0) + 1)
             delay = min(30, 2 ** count)
@@ -1553,12 +1567,20 @@ class SocialEngine:
                     created.append(candidate)
                     catalog.append(candidate)
                 self._jargon_sent(scope_id, [x for x in evidence if x['term'] in allowed_terms])
+                self._jargon_backoff.pop(scope_id, None)
                 accepted=sum(x['status']=='approved' for x in created)
                 return self._result(scope_id, created, f'发现 {len(created)} 条解释，其中 {accepted} 条已自动确认，其余待审核', False)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.store.add_event('social', '黑话分析未完成，既有词典不受影响', scope_id=scope_id, error=type(exc).__name__)
+                count = self._jargon_backoff.get(scope_id, {}).get('count', 0) + 1
+                delay = min(JARGON_BACKOFF_MAX_SECONDS, JARGON_BACKOFF_SECONDS * 2 ** (count - 1))
+                self._jargon_backoff[scope_id] = {'count': count, 'until': time.monotonic() + delay}
+                if isinstance(exc, ProviderOutputBudgetError):
+                    sent = {x['term'] for x in payload}
+                    self._jargon_sent(scope_id, [x for x in evidence if x['term'] in sent])
+                self.store.add_event('social', '黑话分析未完成，既有词典不受影响', scope_id=scope_id, error=type(exc).__name__,
+                                     next_automatic_after_seconds=round(delay))
                 return self._result(scope_id, reason='本次分析未完成，请检查模型状态或稍后重试')
 
     def _expression_evidence(self, records):

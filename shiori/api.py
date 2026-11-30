@@ -106,8 +106,12 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
                 await release_outbox_history(store)
             except Exception as exc:    # housekeeping only; never blocks the service
                 store.add_exception('qq_outbox_release_error', '整理旧发送记录未完成，下次启动重试', exc)
+            await retention.start()
+        from .retention import EventRetention
+        retention = EventRetention(store)
         starter = asyncio.create_task(start_when_ready()) if start_workers else None
         yield
+        await retention.stop()
         await loop_watch.stop()
         await topic_starter.stop()
         await alerts.close()
