@@ -557,6 +557,7 @@ document.addEventListener("click",async event => {
     else if (action === "complete-task" && item) { await api(`/api/tasks/${encodeURIComponent(id)}`,{method:"PUT",body:{status:"completed"}}); toast("这件事，完成了 ✓"); await bootstrap(); }
     else if (["cancel-task","retry-task"].includes(action)) { await api(`/api/tasks/${encodeURIComponent(id)}/${action === "cancel-task" ? "cancel" : "retry"}`,{method:"POST"}); toast(action === "cancel-task" ? "任务已取消" : "任务已重新排队"); await bootstrap(); }
     else if (action === "new-persona") personaModal();
+    else if (action === "restore-chat-prompt") { const field = target.closest("form")?.querySelector(`[name="${target.dataset.field}"]`); if (field) { field.value = state.boot?.chat_prompt_defaults?.[target.dataset.kind] || ""; field.dispatchEvent(new Event("input",{bubbles:true})); } }
     else if (action === "edit-persona") personaModal(state.personas.find(p => p.id === id));
     else if (action === "use-persona") { await api(`/api/scopes/${encodeURIComponent(state.scope)}`,{method:"PUT",body:{persona_id:id}}); toast("当前会话已切换人格"); await bootstrap(); }
     else if (action === "delete-persona") await confirmAction("删除这个人格？","使用它的配置与聊天将切换到其余人格；没有其他人格时使用普通助手。记忆与词典保留，删除的默认人格不会在重启后自动恢复。",async () => { await api(`/api/personas/${encodeURIComponent(id)}`,{method:"DELETE"}); },"删除人格");

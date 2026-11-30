@@ -28,6 +28,7 @@ from .provider import Provider
 from .settings import Settings, resolve_model, DEFAULTS
 from .search import SearchError
 from .tools import calculate, read_public
+from .chat_prompts import DEFAULT_GROUP_PROMPT, DEFAULT_PRIVATE_PROMPT, check_extra_prompt, check_persona_prompts
 
 
 def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
@@ -343,6 +344,7 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
         model = resolve_model(settings.get(), 'chat')
         return {'version': __version__, 'name': 'Shiori', 'listener': auth_http.binding(request), 'setup_required': not (model.get('base_url') and model.get('model')),
                 'settings': cfg, 'stats': store.stats(), 'scopes': store.list_scopes(), 'personas': store.list_personas(), 'qq': router.status(),
+                'chat_prompt_defaults': {'group': DEFAULT_GROUP_PROMPT, 'private': DEFAULT_PRIVATE_PROMPT},
         'capabilities': {'text': bool(model.get('base_url') and model.get('model')), 'vision': model.get('vision', False), 'voice': False,
                                  'memory': True, 'dictionary': True, 'reminders': True, 'embedding': bool(cfg['memory']['semantic_enabled']),
                                  'memory_review': True, 'knowledge': True, 'persona_knowledge': True, 'memory_spaces': True, 'planner': True, 'output_segments': True,
@@ -500,6 +502,8 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
             raise ValueError('跟着复读的人数须为 0（关闭）或 2—10')
         if 'daily_min_replies' in data and (type(data['daily_min_replies']) is not int or not 0 <= data['daily_min_replies'] <= 50):
             raise ValueError('每天至少说几次须为 0（关闭）到 50')
+        if 'extra_prompt' in data:
+            check_extra_prompt(data['extra_prompt'])
         for key, minimum, maximum in (('cooldown_seconds', 0, 600), ('merge_window_ms', 0, 2000), ('followup_seconds', 0, 600)):
             if key in data:
                 try:
@@ -580,6 +584,7 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
         if id: data['id'] = id
         if not str(data.get('name', '')).strip() or len(str(data.get('system_prompt', ''))) > 6000:
             raise ValueError('人格名称必填，设定不超过 6000 字')
+        check_persona_prompts(data)
         if 'interests' in data:
             if not isinstance(data['interests'], list) or len(data['interests']) > 12 or any(not isinstance(x, str) or not 1 <= len(x.strip()) <= 80 for x in data['interests']):
                 raise ValueError('兴趣最多 12 项，每项 1—80 字')
