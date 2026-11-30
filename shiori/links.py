@@ -13,6 +13,7 @@ import asyncio
 import re
 import time
 from collections import OrderedDict
+from urllib.parse import urlsplit
 
 from .tools import read_public
 
@@ -81,6 +82,14 @@ class LinkReader:
         while len(self._cache) > CACHE_SIZE:
             self._cache.popitem(last=False)
         return entry
+
+
+def page_host(url):
+    """Only the site of a link, for the log (the path can hold anything)."""
+    try:
+        return (urlsplit(str(url)).hostname or '')[:100]
+    except ValueError:
+        return ''
 
 
 def page_urls(pages):
