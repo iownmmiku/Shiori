@@ -12,6 +12,7 @@ import json
 import re
 import socket
 import ssl
+import zlib
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -102,6 +103,7 @@ class _TextParser(HTMLParser):
         self.parts, self.hidden, self.title, self.in_title, self.links = [], 0, [], False, []
         self.search_links, self.in_result_heading = [], False
         self.published_at, self.updated_at, self.event_dates = '', '', []
+        self.description, self.meta_title = '', ''
         self._jsonld = None
     def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
@@ -112,6 +114,11 @@ class _TextParser(HTMLParser):
                 self.published_at = self.published_at or value
             if name in ('article:modified_time', 'datemodified', 'last-modified') and value:
                 self.updated_at = self.updated_at or value
+            content = ' '.join(str(attributes.get('content') or '').split())
+            if name in ('description', 'og:description', 'twitter:description') and content:
+                self.description = self.description or content[:1000]
+            if name in ('og:title', 'twitter:title') and content:
+                self.meta_title = self.meta_title or content[:300]
         if tag == 'time':
             name = attributes.get('itemprop', '').lower()
             value = public_date(attributes.get('datetime', ''))
@@ -209,6 +216,28 @@ def _parse_feed(text, base_url):
     return entries
 
 
+MAX_PAGE_BYTES = 1024 * 1024
+MAX_DECODED_BYTES = 4 * 1024 * 1024
+
+
+def _decoded_body(raw, encoding):
+    """The page bytes without transfer compression. Some sites (bilibili)
+    send gzip even to a client that asked for identity; read as text, that
+    was a page of mojibake. The inflated size is capped and the rest dropped."""
+    encoding = str(encoding or '').strip().lower()
+    if encoding in ('', 'identity'):
+        return raw
+    if encoding not in ('gzip', 'x-gzip', 'deflate'):
+        raise ValueError('网页使用了不支持的压缩格式')
+    attempts = (zlib.MAX_WBITS | 16,) if encoding != 'deflate' else (zlib.MAX_WBITS, -zlib.MAX_WBITS)
+    for wbits in attempts:
+        try:
+            return zlib.decompressobj(wbits).decompress(raw, MAX_DECODED_BYTES)
+        except zlib.error:
+            continue
+    raise ValueError('网页压缩数据无效')
+
+
 def _read_public(url: str, *, before_send=None):
     for _ in range(4):
         if before_send:
@@ -234,9 +263,10 @@ def _read_public(url: str, *, before_send=None):
             content_type = response.getheader('Content-Type', '')
             if not any(x in content_type for x in ('text/', 'application/json', 'application/xhtml', 'application/rss+xml', 'application/atom+xml', 'application/xml')):
                 raise ValueError('当前仅支持文本网页，不能下载此类型附件')
-            raw = response.read(1024 * 1024 + 1)
-            if len(raw) > 1024 * 1024:
+            raw = response.read(MAX_PAGE_BYTES + 1)
+            if len(raw) > MAX_PAGE_BYTES:
                 raise ValueError('网页超过 1MB 读取限制')
+            raw = _decoded_body(raw, response.getheader('Content-Encoding', ''))
             charset = 'utf-8'
             if 'charset=' in content_type:
                 charset = content_type.split('charset=', 1)[1].split(';')[0].strip(' "\'')
@@ -259,7 +289,8 @@ def _read_public(url: str, *, before_send=None):
                     break
                 links.append(resolved)
                 link_chars += len(resolved)
-            return {'url': url, 'title': ''.join(parser.title).strip() or host, 'text': text[:16000], 'truncated': len(text) > 16000,
+            return {'url': url, 'title': ''.join(parser.title).strip() or parser.meta_title or host, 'description': parser.description,
+                    'text': text[:16000], 'truncated': len(text) > 16000,
                     'links': links, 'search_links': [urljoin(url, href) for href in parser.search_links], 'published_at': parser.published_at,
                     'updated_at': parser.updated_at or public_date(response.getheader('Last-Modified', '')),
                     'event_dates': parser.event_dates, 'feed_items': feed_items}

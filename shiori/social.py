@@ -61,6 +61,16 @@ FEEDBACK_BOOST, FEEDBACK_HALF_LIFE = 40.0, 600.0
 # ECHO_COOLDOWN_SECONDS in a group.
 ECHO_MAX_CHARS = 50
 ECHO_COOLDOWN_SECONDS = 120.0
+# A daily minimum (每天至少说几次): when a group's `daily_min_replies` is N,
+# her messages in it today are compared with N spread evenly over the
+# speaking day (08:00 to midnight local, less its quiet hours). While she is
+# behind, the threshold for joining in falls to DAILY_MIN_FLOOR, the bottom
+# of the band the Planner is told means "could naturally join in", plus the
+# usual boosts after joining in or being told off, so catching up never
+# turns into a burst. Nothing is said without a message worth joining.
+DAILY_MIN_FLOOR = 40.0
+DAILY_PACE_START_MINUTE = 8 * 60
+DAILY_COUNT_SECONDS = 60.0
 _UNWANTED = re.compile(
     r'没(?:有)?(?:在)?(?:喊|叫|问|找|说|艾特|@)(?:的)?(?:是)?你|不是(?:在)?(?:喊|叫|问|说|找)你|谁(?:问|叫|喊|理|找)你了?'
     r'|没人(?:问|叫|喊|找|理)你|没跟你(?:说|讲|聊)|关你(?:什么|啥|屁|毛)事|没你(?:的)?事|(?:别|不要|少)(?:插嘴|插话|接话|多嘴)|闭嘴')
@@ -154,6 +164,28 @@ def _quiet(scope, settings=None):
         return False
     current = local_now(settings).strftime('%H:%M')
     return start <= current < end if start < end else current >= start or current < end
+
+
+def _minute(value):
+    try:
+        hours, minutes = str(value).split(':')
+        return int(hours) * 60 + int(minutes)
+    except ValueError:
+        return None
+
+
+def paced_share(scope, now):
+    """How much of today's speaking time is past at `now` (0-1): 08:00 to
+    midnight, less the group's quiet hours. None when nothing is left of it."""
+    start, end = _minute(_value(scope, 'quiet_start', '')), _minute(_value(scope, 'quiet_end', ''))
+    quiet = set()
+    if start is not None and end is not None and start != end:
+        quiet = set(range(start, end)) if start < end else set(range(start, 1440)) | set(range(end))
+    speaking = [minute for minute in range(DAILY_PACE_START_MINUTE, 1440) if minute not in quiet]
+    if not speaking:
+        return None
+    current = now.hour * 60 + now.minute
+    return sum(1 for minute in speaking if minute < current) / len(speaking)
 
 
 def _json(text):
@@ -297,6 +329,7 @@ class SocialEngine:
         self._last_gate = {}
         self._planner_failures = {}
         self._last_reply = {}
+        self._said_today = {}  # scope -> (local date, her messages today, when counted)
         # Delivered replies per group: every reply, and those the bot chose
         # to make unprompted. The latter are capped per time window.
         self._bot_replies = defaultdict(lambda: deque(maxlen=64))
@@ -517,15 +550,38 @@ class SocialEngine:
         return bool(limit) and self._within(self._proactive_replies[scope_id],
                                             float(options.get('proactive_window_seconds') or 600)) >= limit
 
-    def reply_threshold(self, scope_id, options):
-        """Score an unprompted reply must reach now (above 100: none can)."""
+    def reply_threshold(self, scope_id, options, daily=None):
+        """Score an unprompted reply must reach now (above 100: none can).
+        `daily` is daily_progress(): while she is behind it, the base falls to DAILY_MIN_FLOOR."""
         eagerness = min(100, max(0, int(options.get('eagerness', 50))))
         now = time.monotonic()
         boost = sum(REFRACTORY_BOOST * 0.5 ** ((now - at) / REFRACTORY_HALF_LIFE)
                     for at in self._proactive_replies[scope_id] if now - at <= 6 * REFRACTORY_HALF_LIFE)
         boost += sum(FEEDBACK_BOOST * 0.5 ** ((now - at) / FEEDBACK_HALF_LIFE)
                      for at in self._rebukes[scope_id] if now - at <= 6 * FEEDBACK_HALF_LIFE)
-        return round(95 - eagerness * 0.5 + boost, 1)
+        threshold = round(95 - eagerness * 0.5 + boost, 1)
+        if daily and daily['said'] < daily['due']:
+            threshold = min(threshold, round(DAILY_MIN_FLOOR + boost, 1))
+        return threshold
+
+    def daily_progress(self, scope):
+        """For a group with a daily minimum: {'target', 'due' by now, 'said' today}; else None."""
+        target = _value(scope, 'daily_min_replies', 0)
+        if type(target) is not int or target <= 0 or not hasattr(self.store, 'count_messages'):
+            return None
+        now = local_now(self.settings)
+        share = paced_share(scope, now)
+        if share is None:
+            return None
+        day, counted = now.date().isoformat(), self._said_today.get(scope['id'])
+        if counted and counted[0] == day and time.monotonic() - counted[2] < DAILY_COUNT_SECONDS:
+            said = counted[1]
+        else:
+            midnight = now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+            said = self.store.count_messages(scope['id'], 'assistant',
+                                             midnight.isoformat(timespec='microseconds').replace('+00:00', 'Z'))
+            self._said_today[scope['id']] = (day, said, time.monotonic())
+        return {'target': target, 'due': min(target, int(target * share + 0.5)), 'said': said}
 
     def _recent_partner(self, scope, user_id):
         """The bot answered this member within the follow-up window."""
@@ -577,6 +633,7 @@ class SocialEngine:
     def note_reply(self, scope_id, user_id, source_ids=None, *, generation=None, proactive=False):
         now = time.monotonic()
         self._last_reply[scope_id] = now
+        self._said_today.pop(scope_id, None)
         self._bot_replies[scope_id].append(now)
         if proactive:
             self._proactive_replies[scope_id].append(now)
@@ -948,7 +1005,7 @@ class SocialEngine:
         # said to the bot may be answered. Only a member it was just talking
         # with can be saying something to it without @/quote/name, so others
         # are skipped here without a Planner call.
-        addressed_only, threshold, eagerness = '', None, None
+        addressed_only, threshold, eagerness, daily = '', None, None, None
         if unprompted:
             if not identity['proactive_reply']:
                 return decide('skip', '当前对话主动接话已关闭')
@@ -957,7 +1014,8 @@ class SocialEngine:
             if metadata.get('reply_to_id') and not raw_reply or metadata.get('mentioned_user_ids'):
                 return decide('skip', '当前消息明确发给其他成员')
             options = self._planner_options(scope)
-            eagerness, threshold = options.get('eagerness', 50), self.reply_threshold(scope_id, options)
+            daily = self.daily_progress(scope)
+            eagerness, threshold = options.get('eagerness', 50), self.reply_threshold(scope_id, options, daily)
             cooldown = max(0, float(_value(scope, 'cooldown_seconds', 20)))
             if time.monotonic() - self._last_reply.get(scope_id, -float('inf')) < cooldown:
                 addressed_only = '群级冷却中，本轮不回复'
@@ -1235,7 +1293,8 @@ class SocialEngine:
                     if score is None:
                         score = UNSCORED_REPLY_VALUE if choice['action'] == 'reply' else 0
                     gate = {'value': score, 'threshold': threshold, 'eagerness': eagerness,
-                            'scored': choice.get('value') is not None, **({'audience': audience} if audience else {})}
+                            'scored': choice.get('value') is not None, **({'audience': audience} if audience else {}),
+                            **({'daily_min': daily} if daily else {})}
                     if addressed and not partner:
                         # Nothing marks it as said to the bot and the speaker
                         # was not talking with it: the Planner's guess is

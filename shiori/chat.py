@@ -11,7 +11,7 @@ import time
 from functools import partial
 from collections import defaultdict
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .provider import ProviderError, input_size
 from .timing import TurnTiming, measure, timed, timed_lock
@@ -19,6 +19,7 @@ from .timeparse import parse_due, calendar_fields, format_due
 from .timezones import (current_time_context, clock_instruction, ingress_times, message_anchor,
                         message_time_context, message_time_label, message_time_reference, utc_timestamp)
 from .tools import calculate, read_public
+from .links import LOOKBACK_SECONDS, LinkReader, find_links, link_note, page_material, page_urls
 from .search import SearchService
 from .memory import MemoryEngine, SemanticBudget
 from .memory_events import episode_prompt_text
@@ -241,6 +242,7 @@ class ChatService:
         if hasattr(store, 'configure_timezone'):
             store.configure_timezone(settings)
         self.search = SearchService(store, settings)
+        self.links = LinkReader()
         self._locks = defaultdict(asyncio.Lock)
         self._qq_image_slots = asyncio.Semaphore(3)
         self._jobs = set()
@@ -689,7 +691,17 @@ class ChatService:
                 self._capture_schedule_material(message)
                 return dict(direct, reply_parts=reply_parts, message_id=message['id'], memories=[], jargon=[], usage=None,
                             output_filtered=adjusted.get('output_filtered', False), output_adjustment=adjusted.get('output_adjustment', {}))
-            memories = await self._recall_context(scope_id, str(user_id), text,metadata.get('planner',{}).get('needed_info'))
+            links = self._turn_links(scope, user_id, text, metadata, originals)
+            reading = asyncio.ensure_future(self.links.pages(links)) if links else None
+            try:
+                memories = await self._recall_context(scope_id, str(user_id), text,metadata.get('planner',{}).get('needed_info'))
+            except BaseException:
+                if reading:
+                    reading.cancel()
+                raise
+            if reading:
+                pages = await reading
+                metadata = dict(metadata, _link_pages=pages, _link_urls=sorted(set(links) | page_urls(pages)))
             jargon = self.social.match_jargon(scope_id, text, 6) if scope.get('dictionary_understand', True) else []
             expressions = self.social.expression_context(scope_id, text, 3)
             versions = self._memory_versions(memories)
@@ -1108,6 +1120,28 @@ class ChatService:
         self._jobs.add(task)
         task.add_done_callback(self._jobs.discard)
 
+    def _turn_links(self, scope, user_id, text, metadata, originals):
+        """Links to read before a QQ reply: in this turn's messages or the one
+        quoted, else in what the same members sent in the last few minutes
+        and she has not answered yet ("(link)" and then "@她 你看这个").
+        None where tools are switched off."""
+        if not scope['id'].startswith(('qq:', 'qqofficial:')) or not scope.get('allow_tools', True):
+            return []
+        found = find_links(text, metadata.get('reply_to_text'))
+        if not found:
+            speakers = {str(item.get('user_id')) for item in originals} | {str(user_id)}
+            skip = {item.get('id') for item in originals}
+            since = (datetime.now(timezone.utc) - timedelta(seconds=LOOKBACK_SECONDS)).isoformat().replace('+00:00', 'Z')
+            recent = self.store.list_messages(scope['id'], limit=12)
+            for item in recent:
+                if item.get('role') == 'assistant':
+                    skip.update((item.get('metadata') or {}).get('source_ids') or ())
+            earlier = [item for item in recent
+                       if item.get('role') == 'user' and str(item.get('user_id')) in speakers
+                       and item.get('id') not in skip and str(item.get('created_at') or '') >= since]
+            found = find_links(*(item.get('content') for item in reversed(earlier)))
+        return found[:2]
+
     async def _screen_injection(self, scope, user_id, text, metadata, tools):
         """A turn that would get tools, from someone who is not an administrator, is checked for
         signs that it tries to steer her; with such signs the reply goes on without tools."""
@@ -1116,7 +1150,8 @@ class ChatService:
         mode = (self.settings.get().get('injection_check') or {}).get('mode', 'rules')
         if mode == 'off':
             return tools
-        material = '\n'.join(str(item) for item in (text, metadata.get('reply_to_text')) if item)
+        material = '\n'.join(str(item) for item in (text, metadata.get('reply_to_text'),
+                                                      page_material(metadata.get('_link_pages'))) if item)
         finding = {'hits': injection.scan(material), 'by': 'rule'}
         if not finding['hits']:
             if mode != 'model':
@@ -1625,6 +1660,8 @@ class ChatService:
         if metadata.get('_unreadable_images'):
             content += (f"\n【系统说明：本轮有 {metadata['_unreadable_images']} 张图片未能读取（可能已过期或过大），"
                         '你看不到它们的内容；不要描述或猜测这些图片，需要时请对方重新发送。】')
+        if metadata.get('_link_pages'):
+            content += '\n' + link_note(metadata['_link_pages'])
         if animated:
             which = '这张图' if len(images) == 1 else '、'.join(f'第 {index} 张图' for index in animated)
             content += f'\n【系统说明：{which}是动图，按时间从左到右排了几帧。】'
@@ -2182,7 +2219,8 @@ class ChatService:
             return await self.search.search(args.get('query', ''))
         if name == 'read_webpage':
             url = str(args.get('url', ''))
-            if url not in text and not any(w in text for w in ('搜索', '查', '网上', '资料')):
+            if (url not in text and url not in (metadata.get('_link_urls') or ())
+                    and not any(w in text for w in ('搜索', '查', '网上', '资料'))):
                 raise ValueError('仅可读取用户提供或其请求检索的网页')
             return await read_public(url)
         raise ValueError('未知工具')

@@ -22,6 +22,34 @@ from .qq_diagnostics import QQDiagnostics, private_scope
 from .timezones import config_zone, ingress_times
 
 
+def share_card_text(raw):
+    """One line for a QQ share card (an Ark `json` segment): where it is
+    from, its title and its link. Such a card used to be dropped, so a
+    shared bilibili video or article reached her as nothing at all."""
+    try:
+        card = json.loads(raw) if isinstance(raw, str) else raw
+    except (ValueError, RecursionError):
+        return ''
+    if not isinstance(card, dict):
+        return ''
+    meta = card.get('meta') if isinstance(card.get('meta'), dict) else {}
+    item = next((value for value in meta.values() if isinstance(value, dict)), {})
+    clean = lambda value: ' '.join(str(value or '').split()) if isinstance(value, (str, int, float)) else ''
+    source, title, desc = clean(item.get('tag')), clean(item.get('title')), clean(item.get('desc'))
+    if str(card.get('app') or '').startswith('com.tencent.miniapp'):
+        # A mini-program card's title is the program (哔哩哔哩); its desc is what was shared.
+        source, title, desc = title, desc, ''
+    url = next((clean(item.get(key)) for key in ('qqdocurl', 'jumpUrl', 'jumpurl', 'url')
+                if clean(item.get(key)).startswith(('https://', 'http://'))), '')
+    if not title:
+        title = re.sub(r'^\[[^\]]{1,12}\]', '', clean(card.get('prompt'))).strip()
+    if not title and not url:
+        return ''
+    parts = ['[分享卡片' + ('·' + source[:20] if source else '') + ']', title[:120],
+             desc[:160] if desc and desc != title else '', url[:600]]
+    return ' '.join(part for part in parts if part)
+
+
 IMAGE_RESOLVE_TIMEOUT = 10.0
 QUOTE_CHARS = 300               # a quoted message, as the chat model is shown it
 FORWARD_MAX_LINES, FORWARD_LINE_CHARS, FORWARD_MAX_CHARS = 30, 200, 3000
@@ -385,6 +413,10 @@ class OneBotBridge:
                     text.append('@' + mentioned_id + ' ')
             elif kind == 'reply':
                 reply_id = str(data.get('id', ''))
+            elif kind == 'json':
+                card = share_card_text(data.get('data'))
+                if card:
+                    text.append(('\n' if ''.join(text).strip() else '') + card)
             elif kind == 'image' and len(images) < 3:
                 source = str(data.get('url') or data.get('file') or '')
                 if source.startswith('http://'):

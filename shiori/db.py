@@ -529,7 +529,7 @@ class Store:
                       "auto_memory": True, "quiet_start": "", "quiet_end": "", "allow_tools": True,
                       "plan_enabled": None, "trigger_at": None, "trigger_reply": None, "trigger_name": None, "proactive_reply": None,
                       "always_reply": False, "expression_learn": False, "expression_use": False, "context_compress": False,
-                      "memory_space": "", "use_persona_knowledge": True, "echo_repeat": 0,
+                      "memory_space": "", "use_persona_knowledge": True, "echo_repeat": 0, "daily_min_replies": 0,
                       "planner_min_interval_ms": None, "planner_daily_calls": None,
                       "planner_daily_tokens": None, "planner_max_age_ms": None, "planner_eagerness": None,
                       "settings": {}, **previous, **incoming}
@@ -551,6 +551,8 @@ class Store:
                 _boolean(record[field], field)
             if type(record["echo_repeat"]) is not int or record["echo_repeat"] not in (0, *range(2, 11)):
                 raise ValueError("跟着复读的人数须为 0（关闭）或 2—10")
+            if type(record["daily_min_replies"]) is not int or not 0 <= record["daily_min_replies"] <= 50:
+                raise ValueError("每天至少说几次须为 0（关闭）到 50")
             for field in ("trigger_at", "trigger_reply", "trigger_name", "plan_enabled", "proactive_reply", "debounce_enabled"):
                 for container in (record, record['settings']):
                     if container.get(field) is not None:
@@ -656,6 +658,12 @@ class Store:
         with self._lock, self._conn:
             self.get_scope(scope_id)
             return self._write("messages", record, ("scope_id", "user_id", "role", "created_at"))
+
+    def count_messages(self, scope_id: str, role: str, since: str) -> int:
+        """Messages of one role in a chat stored since `since` (an indexed range count)."""
+        with self._lock:
+            return self._conn.execute("SELECT count(*) FROM messages WHERE scope_id=? AND created_at>=? AND role=?",
+                                      (_text(scope_id, "scope_id"), _iso(since, "since", nullable=False), role)).fetchone()[0]
 
     def list_messages(self, scope_id: str, limit: int = 50, before: str | None = None) -> list[dict]:
         limit = _limit(limit)
