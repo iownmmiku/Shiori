@@ -186,7 +186,7 @@ class Alerts:
         """Settings page button: send a test message now, whether or not alerts are on."""
         targets = self.recipients()
         if not targets:
-            raise ValueError('还没有 QQ 管理员：请先在“电脑与管理员”里添加或绑定管理员 QQ')
+            raise ValueError('还没有 QQ 管理员：请先在“安全与管理”里添加或绑定管理员 QQ')
         delivered = await self._deliver(targets, '这是一条测试提醒。收到它说明故障提醒可以送达这个 QQ。')
         return {'recipients': len(targets), 'delivered': delivered}
 

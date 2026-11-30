@@ -60,7 +60,16 @@ async function main(){
   form.get('respond_to_reply').checked=false;
   await sandbox.saveSettings('identity',form);
   assert.equal(calls.at(-1)[0],'/api/settings');
-  assert.deepEqual(payload().identity,{name:'佐藤栞',aliases:[],respond_to_at:false,respond_to_reply:false,respond_to_name:false,planner_enabled:true,proactive_enabled:true});
+  assert.deepEqual(payload().identity,{respond_to_at:false,respond_to_reply:false,respond_to_name:false,planner_enabled:true,proactive_enabled:true},
+    'the trigger form sends only its own fields; the server merges them');
+  assert.ok(!/name="name"/.test(html),'names have their own form');
+  // The names form sends only the name and aliases, so saving it never resets a trigger.
+  const names=formFrom(ui.identityNamesSection());
+  names.get('aliases').value='小栞，栞酱';
+  await sandbox.saveSettings('identity',names);
+  assert.deepEqual(payload().identity,{name:'佐藤栞',aliases:['小栞','栞酱']});
+  assert.ok(!('planner' in payload()));
+  await sandbox.saveSettings('identity',form);
   state.settings.identity=payload().identity;
   form=formFrom(ui.identitySection());
   assert.equal(form.get('respond_to_at').checked,false);
@@ -82,6 +91,15 @@ async function main(){
     ui.scopeModal({...saved,id:'qq:group:1'});
     assert.equal(formFrom(modalHTML).get('trigger_at').value,expected==null?'':String(expected));
   }
+  // The session's own settings sit in four groups, each holding the fields for what it controls.
+  ui.scopeModal({id:'qq:group:1',name:'测试群'});
+  const groups=Object.fromEntries([...modalHTML.matchAll(/data-scope-group="(\w+)"/g)].map((match,index,all)=>[match[1],modalHTML.slice(match.index,all[index+1]?.index)]));
+  assert.deepEqual(Object.keys(groups),['talk','style','memory','limits']);
+  for(const [group,names] of Object.entries({talk:['trigger_at','trigger_reply','trigger_name','plan_enabled','proactive_reply','planner_eagerness','cooldown_seconds','followup_seconds'],
+      style:['bot_name','bot_aliases','output_override'],memory:['memory_space','dictionary_learn','context_compress','expression_learn','expression_use'],
+      limits:['merge_window_ms','daily_tokens','planner_min_interval_ms','planner_daily_calls','planner_daily_tokens','planner_max_age_ms','allow_mcp']}))
+    for(const name of names)assert.ok(groups[group].includes(`name="${name}"`),`${name} belongs in ${group}`);
+  for(const name of ['echo_repeat','daily_min_replies','extra_prompt','debounce_enabled'])assert.ok(modalHTML.includes(`name="${name}"`),`${name} still offered`);
   const bound={id:'qq:group:2',name:'继承配置群',profile_id:'main',trigger_at:false,trigger_name:false};
   ui.scopeModal(bound);await sandbox.saveModal('scope',formFrom(modalHTML));
   assert.ok(!('trigger_at' in payload())&&!('trigger_name' in payload()),'unchanged inherited values must not become overrides');
