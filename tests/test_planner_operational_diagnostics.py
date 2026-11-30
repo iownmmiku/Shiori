@@ -297,3 +297,25 @@ async def test_cancelled_generation_logs_reason_and_releases_flow(tmp_path):
         assert not flow._scope_jobs[scope] and not flow._batches
     finally:
         await flow.close();store.close()
+
+
+@pytest.mark.anyio
+async def test_a_miscopied_message_id_is_not_a_failing_service(tmp_path):
+    store, config, scope, _, social = setup_social(tmp_path)
+    config.value['planner']['max_age_ms'] = 2000
+    class Miscopies:
+        async def complete(self, messages, **kwargs):
+            payload = json.loads(messages[-1]['content'])
+            return {'content': json.dumps({'action': 'reply', 'target_message_id': 'not-this-turn',
+                                           'target_user_id': payload['current_user_id'], 'addressed_to_bot': False,
+                                           'intent': 'Answer', 'reason': 'Looks interesting', 'needed_info': [], 'value': 90})}
+    social.provider = Miscopies()
+    try:
+        for _ in range(3):
+            result = await social.plan(scope, message(store, scope, direct=False))
+            assert not result['reply'] and result['error_code'] == 'target_mismatch'
+        assert scope['id'] not in social._planner_failures                  # the next batch is judged as usual
+        errors = [e['details'] for e in store.list_events() if e['kind'] == 'planner_error']
+        assert len(errors) == 3 and not any('passive_backoff_ms' in e for e in errors)
+    finally:
+        store.close()

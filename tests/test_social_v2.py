@@ -379,4 +379,42 @@ async def test_a_failed_analysis_is_not_remembered_as_judged(setup):
     assert len(first) == 1 and not chat.social._jargon_judged[GROUP]
     provider.reply = []
     await chatter(chat, numbers(1000))
+    assert len(jargon_calls(provider)) == 1                          # waits a while after a failure
+    chat.social._jargon_backoff[GROUP]['until'] = 0
+    await chatter(chat, numbers(2000))
     assert jargon_calls(provider)[1] == first[0]
+    assert GROUP not in chat.social._jargon_backoff                  # a pass that finishes clears it
+
+
+@pytest.mark.anyio
+async def test_a_spent_budget_waits_longer_each_time_and_counts_the_batch_as_looked_at(setup):
+    from shiori.provider import ProviderOutputBudgetError
+    store, _, provider, chat, _ = setup
+    store.upsert_scope({'id': GROUP, 'dictionary_learn': True})
+    answer = provider.complete
+
+    async def thinking_only(messages, **kwargs):
+        if kwargs['purpose'] == 'jargon_learning' and provider.reply == 'budget':
+            provider.calls.append((messages, kwargs))
+            raise ProviderOutputBudgetError()
+        return await answer(messages, **kwargs)
+
+    provider.complete, provider.reply = thinking_only, 'budget'
+    await chatter(chat, [f'yyds 这波建议很不错 {index}' for index in range(12)])
+    first = jargon_calls(provider)
+    assert len(first) == 1 and chat.social._jargon_backoff[GROUP]['count'] == 1
+    assert {term for term, _ in first[0]} <= set(chat.social._jargon_judged[GROUP])   # that batch counts as looked at
+    event = next(e for e in store.list_events(limit=20) if e['kind'] == 'social')
+    assert event['details']['error'] == 'ProviderOutputBudgetError' and event['details']['next_automatic_after_seconds'] == 600
+    await chatter(chat, numbers(1000))
+    assert len(jargon_calls(provider)) == 1                          # still waiting
+    chat.social._jargon_backoff[GROUP]['until'] = 0
+    await chatter(chat, numbers(2000))                               # only candidates the failed batch left out
+    second = jargon_calls(provider)[1]
+    assert second and not {term for term, _ in second} & {term for term, _ in first[0]}
+    event = next(e for e in store.list_events(limit=20) if e['kind'] == 'social')
+    assert chat.social._jargon_backoff[GROUP]['count'] == 2 and event['details']['next_automatic_after_seconds'] == 1200
+    provider.reply = []
+    chat.social._jargon_backoff[GROUP]['until'] = 0
+    await chatter(chat, [f'yyds {index}' for index in range(3000, 3012)])  # new uses bring it back
+    assert jargon_calls(provider)[2] == [('yyds', False)] and GROUP not in chat.social._jargon_backoff
