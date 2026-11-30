@@ -498,6 +498,8 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
             data['daily_tokens'] = max(0, min(10000000, int(data['daily_tokens'] or 0)))
         if 'echo_repeat' in data and (type(data['echo_repeat']) is not int or data['echo_repeat'] not in (0, *range(2, 11))):
             raise ValueError('跟着复读的人数须为 0（关闭）或 2—10')
+        if 'daily_min_replies' in data and (type(data['daily_min_replies']) is not int or not 0 <= data['daily_min_replies'] <= 50):
+            raise ValueError('每天至少说几次须为 0（关闭）到 50')
         for key, minimum, maximum in (('cooldown_seconds', 0, 600), ('merge_window_ms', 0, 2000), ('followup_seconds', 0, 600)):
             if key in data:
                 try:
