@@ -94,7 +94,7 @@ async function main(){
   const before=calls.length,details={open:false};let scrolled=false;
   nodes.set("#exploration-section",{closest:()=>details,scrollIntoView:()=>{scrolled=true;}});
   await ui.handleAction("interest-global-settings",{dataset:{}});
-  assert.equal(state.page,"persona");assert.equal(state.botTab,"reply");assert.equal(details.open,true);assert.equal(scrolled,true);
+  assert.equal(state.page,"persona");assert.equal(state.botTab,"memory");assert.equal(details.open,true);assert.equal(scrolled,true);
   assert.equal(calls.length,before);assert.equal(state.settings.exploration.enabled,false,"navigation must not enable exploration");
 
   state.page="personaKnowledge";response={created:0,updated:0,message:"本次探索未取得可用资料。",last_result:record()};

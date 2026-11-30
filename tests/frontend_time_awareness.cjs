@@ -4,7 +4,7 @@ const escape=value=>String(value??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&
 const sandbox={window:{},state:{settings:{time:{timezone:'Asia/Hong_Kong',awareness_enabled:false}},botTab:'basic'},
   toggle:(name,title,hint,checked)=>`<label>${escape(title)}<input name="${name}" type="checkbox" ${checked?'checked':''}></label>`,
   field:(name,title,value)=>`<input name="${name}" value="${escape(value)}">`,e:escape,
-  heading:()=>'',button:()=>'',configuredModel:()=>({}),identitySection:()=>'<p>identity</p>'};
+  heading:()=>'',button:()=>'',icon:()=>'',configuredModel:()=>({}),identitySection:()=>'<p>identity</p>'};
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(path.join(__dirname,'../shiori/static/workspace-features.js'),'utf8'),sandbox);
 sandbox.timeAwarenessSection=sandbox.window.ShioriFeatures.timeAwarenessSection;
