@@ -181,10 +181,13 @@ class MemoryLifecycle:
             except Exception:pass
             self._report_error(error,key[0])
 
-    async def _poll_once(self):
-        if not self.allowed(automatic=True) or self.chat.settings.get()['paused']:return
-        now=_now()
-        idle=self.chat.settings.get()['memory'].get('extraction_idle_seconds',180)
+    # The poll's database work runs in a worker thread. Done on the event loop,
+    # the moment the pacing interval opened it walked every (chat, member) pair
+    # (520 on the server), each with a quota check and cursor reads, and froze
+    # every chat for 1-2 s once every 24 minutes (2026-12-01).
+    def _poll_candidates(self,now):
+        """(pairs in the order the poll tries them, whether recent pairs go first); None while paced."""
+        if not self.allowed(automatic=True) or self.chat.settings.get()['paused']:return None
         with self.store._lock:
             pairs=self.store._conn.execute("SELECT scope_id,user_id,MAX(created_at) AS latest FROM messages WHERE role='user' GROUP BY scope_id,user_id").fetchall()
             cursors=self.store._conn.execute("SELECT json_extract(data,'$.details.scope_id'),json_extract(data,'$.details.user_id'),json_extract(data,'$.details.last_attempt') FROM events WHERE kind='memory_cursor'").fetchall()
@@ -201,21 +204,45 @@ class MemoryLifecycle:
         candidates.sort(key=lambda row:(row[0],row[1]))
         candidates.sort(key=lambda row:row[2],reverse=True)
         candidates.sort(key=lambda row:attempts.get((row[0],row[1]),''))
-        recent_turn=self._recent_turn()
+        return candidates,self._recent_turn()
+
+    def _next_pair(self,candidates,start,recent,now,idle):
+        """Index of the next pair worth extracting at or after start, or None."""
+        for index in range(start,len(candidates)):
+            scope,user,stamp=candidates[index]
+            key=(scope,user)
+            try:
+                if (now-stamp).total_seconds()<idle or (recent and stamp<now-timedelta(days=1)):continue
+                if key in self.pending_jobs or not self.ready(*key,now=now):continue
+                if not self._pending(*key,1,recent=recent):continue
+                return index
+            except Exception as exc:
+                try:self.attempt(*key,type(exc).__name__)
+                except Exception:pass
+                self._report_error(exc,scope)
+        return None
+
+    async def _poll_once(self):
+        now=_now()
+        found=await asyncio.to_thread(self._poll_candidates,now)
+        if found is None:return
+        candidates,recent_turn=found
+        idle=self.chat.settings.get()['memory'].get('extraction_idle_seconds',180)
         for recent in ((True,False) if recent_turn else (False,)):
-            for scope,user,stamp in candidates:
-                if not self.allowed(automatic=True):return
-                key=(scope,str(user))
-                try:
-                    if (now-stamp).total_seconds()<idle or (recent and stamp<now-timedelta(days=1)):continue
-                    if key in self.pending_jobs or not self.ready(*key,now=now):continue
-                    if not self._pending(*key,1,recent=recent):continue
-                    await self.chat._extract(*key,automatic=True)
+            index=0
+            while True:
+                index=await asyncio.to_thread(self._next_pair,candidates,index,recent,now,idle)
+                if index is None:break
+                scope,user,_=candidates[index];index+=1
+                if (scope,user) in self.pending_jobs:continue   # a message started it meanwhile
+                try:await self.chat._extract(scope,user,automatic=True)
                 except asyncio.CancelledError:raise
                 except Exception as exc:
-                    try:self.attempt(*key,type(exc).__name__)
+                    try:self.attempt(scope,user,type(exc).__name__)
                     except Exception:pass
                     self._report_error(exc,scope)
+                # Only an extraction spends quota or restarts the pacing interval.
+                if not await asyncio.to_thread(self.allowed,automatic=True):return
 
     async def start(self):
         if self.task and not self.task.done():return

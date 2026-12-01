@@ -262,3 +262,43 @@ async def test_malformed_restored_pair_timestamp_does_not_starve_healthy_pairs(r
     await env.lifecycle._poll_once()
     assert calls == ['healthy']
     assert not env.lifecycle.ready('web:default', 'malformed')
+
+
+@pytest.mark.anyio
+async def test_poll_checks_the_quota_once_and_walks_pairs_off_the_event_loop(runtime, monkeypatch):
+    """Walking every pair on the event loop, each with a quota check and cursor reads, froze every chat for
+    1-2 s each time the pacing interval opened (server, 2026-12-01, 520 pairs)."""
+    env = runtime
+    now = env.clock[0]
+    env.clock[0] = now - timedelta(minutes=30)
+    for n in range(30):                          # attempted earlier and failing: tried first, then skipped
+        seed(env, f'busy-{n}')
+        for _ in range(5):
+            env.lifecycle.attempt('web:default', f'busy-{n}', 'TimeoutError')
+    env.clock[0] = now - timedelta(minutes=10)
+    seed(env, 'ready', age=timedelta(hours=3))
+    env.lifecycle.attempt('web:default', 'ready')
+    env.clock[0] = now
+
+    def on_loop():
+        try:
+            asyncio.get_running_loop()
+            return True
+        except RuntimeError:
+            return False
+
+    quota, checked, calls = [], [], []
+    real_allowed, real_ready = env.lifecycle.allowed, env.lifecycle.ready
+    monkeypatch.setattr(env.lifecycle, 'allowed', lambda *a, **k: quota.append(on_loop()) or real_allowed(*a, **k))
+    monkeypatch.setattr(env.lifecycle, 'ready', lambda *a, **k: checked.append(on_loop()) or real_ready(*a, **k))
+
+    async def extract(scope, user, **kwargs):
+        calls.append(user)
+        assert env.lifecycle.claim(scope, user, automatic=True)
+    env.chat._extract = extract
+    await env.lifecycle._poll_once()
+    assert calls == ['ready']
+    assert checked.count(False) == 31                       # every pair checked, in a worker thread
+    assert checked.count(True) == 1                         # only the claim's own check is on the loop
+    assert quota.count(False) == 2                          # before the walk and after the one extraction
+    assert quota.count(True) == 1                           # the claim itself (inside the extraction)
