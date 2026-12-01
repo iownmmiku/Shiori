@@ -67,6 +67,13 @@ class ProviderRateLimitError(ProviderError):
     """An upstream 429 is not proof of a local budget veto."""
 
 
+def _local_veto(text):
+    """A request this program chose not to send or use: not a failure of the feature or the service."""
+    error = ProviderError(text)
+    error.local = True
+    return error
+
+
 def service_failure(exc):
     """A short reason when the model service itself failed; '' for local vetoes and refusals."""
     if isinstance(exc, ProviderTimeoutError):
@@ -400,6 +407,8 @@ class Provider:
         self._health = {}
         # alerts.py listens here: (model id, name, succeeded, reason).
         self.on_model_result = None
+        # feature_health.py listens here: (purpose, None or the error the call ended with).
+        self.on_call_result = None
         self._planner_format_rejections = OrderedDict()
 
     @staticmethod
@@ -540,9 +549,9 @@ class Provider:
         return all(left.get(key) == right.get(key) for key in fields)
 
     def _check_send(self, before_send):
-        if getattr(self, '_updating', False): raise ProviderError('正在退出并安装更新，请稍后重新打开聊天。')
+        if getattr(self, '_updating', False): raise _local_veto('正在退出并安装更新，请稍后重新打开聊天。')
         if before_send is not None and before_send() is False:
-            raise ProviderError('本次请求来源、权限或模型配置已变化，未发送模型请求。')
+            raise _local_veto('本次请求来源、权限或模型配置已变化，未发送模型请求。')
 
     def _scope_limit(self, scope_id):
         if scope_id.startswith('persona:'):
@@ -658,14 +667,30 @@ class Provider:
             raise ProviderError('模型总等待时限须为5—1800秒的整数')
         try:
             async with asyncio.timeout(seconds):
-                return await self._complete_candidates(messages, tools=tools, config=config, purpose=purpose,
-                                                       scope_id=scope_id, max_tokens=max_tokens, before_send=before_send)
+                result = await self._complete_candidates(messages, tools=tools, config=config, purpose=purpose,
+                                                         scope_id=scope_id, max_tokens=max_tokens, before_send=before_send)
         except TimeoutError as exc:
             if purpose == 'chat': emit_preview('reset')
-            raise ProviderTimeoutError('本轮模型请求达到总等待时限，已停止等待；请查看用量记录确认消费状态。') from exc
-        except BaseException:
+            error = ProviderTimeoutError('本轮模型请求达到总等待时限，已停止等待；请查看用量记录确认消费状态。')
+            self._note_call(purpose, error)
+            raise error from exc
+        except BaseException as exc:
             if purpose == 'chat': emit_preview('reset')
+            self._note_call(purpose, exc)
             raise
+        self._note_call(purpose, None)
+        return result
+
+    def _note_call(self, purpose, exc):
+        """Tell the feature-health listener how a call ended; a cancellation or local veto is not a failure."""
+        if self.on_call_result is None:
+            return
+        if exc is not None and (not isinstance(exc, ProviderError) or getattr(exc, 'local', False)):
+            return
+        try:
+            self.on_call_result(purpose, exc)
+        except Exception:
+            pass  # Reporting can never change the outcome of a model call.
 
     async def _complete_candidates(self, messages, *, tools=None, config=None, purpose='chat', scope_id='web:default', max_tokens=None, before_send=None):
         if max_tokens is not None and (isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= MAX_OUTPUT_TOKENS):
@@ -722,7 +747,7 @@ class Provider:
                     try:
                         self._check_send(guard)
                     except ProviderError as exc:
-                        raise ProviderError('模型响应已收到，但来源、权限或模型配置已变化，未继续使用其结果。') from exc
+                        raise _local_veto('模型响应已收到，但来源、权限或模型配置已变化，未继续使用其结果。') from exc
             except ProviderError as exc:
                 state['last_error'] = str(exc)
                 if config is None:

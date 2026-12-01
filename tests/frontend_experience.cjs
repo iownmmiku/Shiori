@@ -146,7 +146,7 @@ async function fullScriptIntegration(){
       else if(url==="/api/bot-profiles")data={default_id:'default',items:[{id:'default',name:'默认配置',values:{persona_id:'default'}}],scopes:[]};
       else if(url==="/api/qq/status"||url==="/api/providers/status")data={};
       else if(url==="/api/system")data={supported:false};
-      else if(url.startsWith("/api/diagnostics"))data={checks:[],model:{configured:false},qq:{enabled:false}};
+      else if(url.startsWith("/api/diagnostics"))data={checks:[],model:{configured:false},qq:{enabled:false},features:{started_at:"2026-12-01T03:44:54Z",window:20,items:[{purpose:"image_caption",label:"图片描述",status:"failing",recent:20,recent_failed:19,calls:42,failed:39,reason_text:"输出额度不够：模型回答前想得太久，还没写完就被截断",advice:"可以在“机器人配置 → 模型”里调低思考强度。"},{purpose:"planner",label:"回复判断",status:"ok",recent:20,recent_failed:0,calls:300,failed:0,reason_text:"",advice:""}]}};
       return{ok:true,status:200,json:async()=>data,text:async()=>"# Local guide\nSafe local help"};},
     scrollTo(){},navigator:{},
   };
@@ -171,6 +171,8 @@ async function fullScriptIntegration(){
   vm.runInContext('state.boot.listener={port_changed:false,port_warning:""}; renderNavigation();',browser);
   assert.equal(element("#port-warning").hidden,true);
   assert.equal(element("#port-warning").textContent,"");
+  const overview=await vm.runInContext("window.ShioriExperience.renderOverview()",browser);
+  assert.match(overview,/id="feature-health"[\s\S]*功能状况[\s\S]*图片描述[\s\S]*多数没成功[\s\S]*最近 20 次失败 19 次[\s\S]*输出额度不够[\s\S]*调低思考强度[\s\S]*回复判断[\s\S]*正常/,"the overview lists each feature, flags the failing one and says why and what to do");
   const personas=await vm.runInContext("window.ShioriExperience.renderPersonas()",browser);
   assert.match(personas,/蒸馏人格/);
   const settingsHTML=await vm.runInContext("window.ShioriExperience.renderSettings()",browser);
