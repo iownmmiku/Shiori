@@ -11,7 +11,10 @@ sends the QQ administrators a private message:
           without it, and the message says so;
   link    the QQ connection came back after being down for a while (nothing
           can be sent while it is down);
-  stall   the event loop stopped for many seconds (loop_watch.py).
+  stall   the event loop stopped for many seconds (loop_watch.py);
+  feature most recent model calls of one feature (replies, captions, memory
+          organisation...) came back unusable, for example cut off because the
+          model thought too long (feature_health.py), and again once it works.
 
 Every alert is also an ``alert`` event in the runtime log, delivered or not.
 Alerts are off until switched on (settings ``alerts.enabled``), are spaced
@@ -103,6 +106,15 @@ class Alerts:
                        f'{subject}{still}已连续失败 {state["failures"]} 次，持续约 {_minutes(lasted)} 分钟'
                        f'{"（" + reason + "）" if reason else ""}。{advice}'):
             state['alerted'] = True
+
+    def feature_failing(self, purpose, name, recent, failed, reason, advice):
+        """Most recent calls of one feature failed (feature_health.py); returns whether an alert went out."""
+        return self._raise('feature_failing', purpose,
+                           f'“{name}”最近 {recent} 次模型调用有 {failed} 次没有成功，这项功能基本没在工作。'
+                           f'主要原因：{reason}。{advice}')
+
+    def feature_recovered(self, purpose, name):
+        return self._raise('feature_recovered', purpose, f'“{name}”已恢复，最近的模型调用都成功了。', spaced=False)
 
     def link(self, up):
         """The QQ connection opened or closed."""

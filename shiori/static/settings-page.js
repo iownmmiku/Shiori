@@ -125,7 +125,7 @@ function alertsSection() {
 
 function alertsForm() {
   const a = state.settings.alerts || {};
-  return `<form data-form="alerts">${toggle("enabled","故障时私聊提醒 QQ 管理员","模型或快速预筛连续调用失败、QQ 连接中断后恢复、程序长时间卡住时发一条私聊，恢复后再发一条。只发固定格式的提示，不含聊天内容。",a.enabled === true)}<div class="form-grid">${field("model_failures","模型连续失败几次后提醒",a.model_failures ?? 5,"number","同一个模型（或快速预筛）连续失败达到这个次数。","min=\"2\" max=\"100\"")}${field("model_minutes","并且已持续（分钟）",a.model_minutes ?? 2,"number","避免偶发的一两次失败就打扰。","min=\"0\" max=\"120\"")}${field("repeat_minutes","同一问题再次提醒的间隔（分钟）",a.repeat_minutes ?? 30,"number","故障没恢复时每隔这么久再提醒一次；每天最多 20 条。","min=\"5\" max=\"1440\"")}</div><div id="alerts-result"></div><div class="section-actions"><button class="btn primary" type="submit">保存故障提醒</button>${button("发送测试提醒","alerts-test","ghost","search")}</div></form>`;
+  return `<form data-form="alerts">${toggle("enabled","故障时私聊提醒 QQ 管理员","模型或快速预筛连续调用失败、某项功能最近多数调用没成功（例如思考太久被截断）、QQ 连接中断后恢复、程序长时间卡住时发一条私聊，恢复后再发一条。只发固定格式的提示，不含聊天内容。",a.enabled === true)}<div class="form-grid">${field("model_failures","模型连续失败几次后提醒",a.model_failures ?? 5,"number","同一个模型（或快速预筛）连续失败达到这个次数。","min=\"2\" max=\"100\"")}${field("model_minutes","并且已持续（分钟）",a.model_minutes ?? 2,"number","避免偶发的一两次失败就打扰。","min=\"0\" max=\"120\"")}${field("repeat_minutes","同一问题再次提醒的间隔（分钟）",a.repeat_minutes ?? 30,"number","故障没恢复时每隔这么久再提醒一次；每天最多 20 条。","min=\"5\" max=\"1440\"")}</div><div id="alerts-result"></div><div class="section-actions"><button class="btn primary" type="submit">保存故障提醒</button>${button("发送测试提醒","alerts-test","ghost","search")}</div></form>`;
 }
 
 async function testAlerts(target) {

@@ -75,6 +75,10 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
     loop_watch = LoopWatch(loop_stalled)
     alerts = Alerts(settings, store, onebot.send)
     provider.on_model_result = alerts.model_result
+    from .feature_health import FeatureHealth
+    feature_health = FeatureHealth()
+    feature_health.on_failing, feature_health.on_recovered = alerts.feature_failing, alerts.feature_recovered
+    provider.on_call_result = feature_health.record
     onebot.on_link = alerts.link
     chat.notify_admins = lambda text: alerts.notice('jargon_digest', text)
     chat.prescreen_result = alerts.prescreen_result
@@ -135,7 +139,7 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
     from .chat_workspace import install_chat_workspace
     install_chat_workspace(app, store)
     app.state.store, app.state.settings, app.state.chat = store, settings, chat
-    app.state.alerts, app.state.topic_starter = alerts, topic_starter
+    app.state.alerts, app.state.topic_starter, app.state.feature_health = alerts, topic_starter, feature_health
     app.state.search = chat.search
     app.state.provider, app.state.bridge, app.state.scheduler = provider, router, scheduler
     app.state.onebot, app.state.official = onebot, official
@@ -449,7 +453,9 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
     @app.get('/api/diagnostics')
     async def diagnostics(scope_id: str = 'web:default'):
         from .diagnostics import build_diagnostics
-        return {**build_diagnostics(store, settings, provider, router), 'social': chat.social.status(scope_id),
+        result = build_diagnostics(store, settings, provider, router)
+        result['checks'] = list(result.get('checks') or []) + feature_health.checks()
+        return {**result, 'features': feature_health.snapshot(), 'social': chat.social.status(scope_id),
                 'persona_knowledge':chat.knowledge.status(), 'tools':chat.tool_actions.status()}
 
     @app.post('/api/alerts/test')
