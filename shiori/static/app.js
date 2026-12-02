@@ -407,6 +407,7 @@ async function saveModal(kind,form) {
   else if (kind === "persona") { endpoint = "/api/personas"; payload = {...data,interests:splitNames(data.interests),excluded_topics:splitNames(data.excluded_topics),exploration:{}}; for (const key of ["interval_hours","daily_searches","valid_days"]) { payload.exploration[key] = data["explore_"+key] === "" ? null : Number(data["explore_"+key]); delete payload["explore_"+key]; } }
   else if (kind === "scope") { endpoint = "/api/scopes"; payload = {...data,bot_aliases:splitNames(data.bot_aliases)}; if (!payload.id) delete payload.id; for (const key of ["cooldown_seconds","merge_window_ms","followup_seconds","daily_tokens"]) payload[key] = Number(data[key]); for (const key of ["trigger_at","trigger_reply","trigger_name","plan_enabled","proactive_reply"]) payload[key] = data[key] === "" ? null : data[key] === "true"; for (const key of ["planner_min_interval_ms","planner_daily_calls","planner_daily_tokens","planner_max_age_ms","planner_eagerness"]) payload[key] = data[key] === "" || data[key] === undefined ? null : Number(data[key]); payload.output = data.output_override ? Object.fromEntries(["enabled","mode","target_chars","max_chars","platform_max_chars","interval_ms","typing_cpm","max_parts","reply_max_chars","message_max_chars","remove_parentheses"].map(key => [key,["enabled","remove_parentheses"].includes(key) ? !!data["out_"+key] : key === "mode" ? (data.out_mode || "model") : Number(data["out_"+key] ?? (["reply_max_chars","message_max_chars","typing_cpm"].includes(key) ? 0 : undefined))])) : null; for (const key of Object.keys(payload)) if (key.startsWith("out_") || key === "output_override") delete payload[key]; for (const key of Object.keys(item || {})) if (key.startsWith("output_")) payload[key] = null; if (item?.settings?.output || Object.keys(item?.settings || {}).some(key => key.startsWith("output_"))) payload.settings = {output:null,...Object.fromEntries(Object.keys(item.settings).filter(key => key.startsWith("output_")).map(key => [key,null]))}; }
   else return;
+  if (kind === "persona" && data.relations_text !== undefined) { payload.relations = parseRelations(data.relations_text); delete payload.relations_text; }
   if (kind === "persona") { payload.profile = {}; for (const key of ["residence","occupation","age","birthday","routine","background","relationship"]) { payload.profile[key] = data["profile_"+key] ?? item?.profile?.[key] ?? ""; delete payload["profile_"+key]; } }
   if (kind === "scope") {
     if(data.echo_repeat !== undefined)payload.echo_repeat=Number(data.echo_repeat);
@@ -437,6 +438,16 @@ function splitNames(value) { return [...new Set(String(value || "").split(/[\n\r
 
 
 // 0.3: provider routing, grounded context summaries, expression learning and diagnostics.
+// 特别关系 textarea: one person a line, "QQ号 关系 说明". The server checks every field.
+function parseRelations(text) {
+  return String(text || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+    // The QQ number and the relation are the first two words; the note keeps its own punctuation.
+    const match = /^(\S+?)[\s,，、]+([^\s,，、]+)(?:[\s,，、]+([\s\S]*))?$/.exec(line);
+    if (!match) return {account_id: line, relation: ""};
+    return match[3] ? {account_id: match[1], relation: match[2], note: match[3].trim()} : {account_id: match[1], relation: match[2]};
+  });
+}
+
 const routeNames = {chat:"日常对话",planner:"Planner 语义规划",memory:"记忆与学习",gate:"群聊判断（兼容路由）",summary:"上下文与人格知识整理",distillation:"人格生成与蒸馏（留空继承日常对话）",embedding:"语义检索"};
 const checkNames = {ok:"正常",warning:"待留意",error:"需处理",info:"提示"};
 
