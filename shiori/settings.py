@@ -140,38 +140,66 @@ CUSTOM_PARAM_MAX_COUNT = 50
 CUSTOM_PARAM_MAX_STRING = 2000
 CUSTOM_PARAM_MAX_JSON = 8000
 CUSTOM_PARAM_MAX_ABS = (1 << 53) - 1
+CUSTOM_PARAM_MAX_NESTED = 10
+CUSTOM_PARAM_KEY = r'[A-Za-z_][A-Za-z0-9_.-]{0,63}'
+
+
+def _custom_scalar(value):
+    """A JSON-safe scalar parameter value; ValueError otherwise."""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        if abs(value) > CUSTOM_PARAM_MAX_ABS:
+            raise ValueError('自定义参数整数超出安全范围')
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value) or abs(value) > CUSTOM_PARAM_MAX_ABS:
+            raise ValueError('自定义参数数值须为有限数字')
+        return value
+    if isinstance(value, str):
+        if len(value) > CUSTOM_PARAM_MAX_STRING:
+            raise ValueError('自定义参数字符串过长')
+        return value
+    raise ValueError('自定义参数值只支持字符串、数字、布尔值、空值，或一层由这些值组成的对象')
+
+
+def custom_param_value(value):
+    """One custom parameter: a scalar, or an object of up to ten scalars.
+
+    Some providers switch features with a small object, e.g. DeepSeek's
+    `"thinking": {"type": "disabled"}`, the only way the relay on the server
+    let the planner's model stop thinking (2026-12-02). Deeper nesting and
+    lists are still refused, which keeps the request body bounded.
+    """
+    if isinstance(value, dict):
+        if len(value) > CUSTOM_PARAM_MAX_NESTED:
+            raise ValueError(f'自定义参数里的对象最多 {CUSTOM_PARAM_MAX_NESTED} 项')
+        cleaned = {}
+        for key, item in value.items():
+            if not isinstance(key, str) or not re.fullmatch(CUSTOM_PARAM_KEY, key):
+                raise ValueError('自定义参数键名无效')
+            if isinstance(item, (dict, list, tuple)):
+                raise ValueError('自定义参数最多只能有一层对象')
+            cleaned[key] = _custom_scalar(item)
+        return cleaned
+    return _custom_scalar(value)
 
 
 def validate_custom_params(custom_params) -> dict:
     """Validate provider-specific parameters and return a JSON-safe copy.
 
-    The object is deliberately flat: arbitrary nested structures would make the
-    request body unbounded and are not needed by current providers.
+    Values are scalars or one level of small object (custom_param_value);
+    request-shaping fields stay reserved.
     """
     if not isinstance(custom_params, dict) or len(custom_params) > CUSTOM_PARAM_MAX_COUNT:
         raise ValueError('自定义参数须为不超过50项的对象')
     cleaned = {}
     for custom_key, custom_value in custom_params.items():
-        if not isinstance(custom_key, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]{0,63}', custom_key):
+        if not isinstance(custom_key, str) or not re.fullmatch(CUSTOM_PARAM_KEY, custom_key):
             raise ValueError('自定义参数键名无效')
         if custom_key in CUSTOM_PARAM_RESERVED:
             raise ValueError(f'自定义参数不能覆盖模型请求核心字段（{custom_key}）')
-        if custom_value is None or isinstance(custom_value, bool):
-            cleaned[custom_key] = custom_value
-        elif isinstance(custom_value, int):
-            if abs(custom_value) > CUSTOM_PARAM_MAX_ABS:
-                raise ValueError('自定义参数整数超出安全范围')
-            cleaned[custom_key] = custom_value
-        elif isinstance(custom_value, float):
-            if not math.isfinite(custom_value) or abs(custom_value) > CUSTOM_PARAM_MAX_ABS:
-                raise ValueError('自定义参数数值须为有限数字')
-            cleaned[custom_key] = custom_value
-        elif isinstance(custom_value, str):
-            if len(custom_value) > CUSTOM_PARAM_MAX_STRING:
-                raise ValueError('自定义参数字符串过长')
-            cleaned[custom_key] = custom_value
-        else:
-            raise ValueError('自定义参数值目前只支持字符串、数字、布尔值或空值')
+        cleaned[custom_key] = custom_param_value(custom_value)
     try:
         encoded = json.dumps(cleaned, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
     except (TypeError, ValueError) as exc:

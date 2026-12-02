@@ -39,7 +39,11 @@ def test_custom_params_rejects_non_finite_nested_oversized_and_oversized_blob(se
         {'value': float('nan')},
         {'value': float('inf')},
         {'value': 1e309},
-        {'value': {'nested': 1}},
+        {'value': {'nested': {'deeper': 1}}},     # one level of object is allowed, two are not
+        {'value': {'list': [1]}},
+        {'value': {'x': float('nan')}},
+        {'value': {'bad key': 1}},
+        {'value': {f'k{i}': i for i in range(11)}},
         {'value': [1, 2]},
         {'value': CUSTOM_PARAM_MAX_ABS + 1},
         {'value': 'x' * (CUSTOM_PARAM_MAX_STRING + 1)},
@@ -51,6 +55,16 @@ def test_custom_params_rejects_non_finite_nested_oversized_and_oversized_blob(se
         with pytest.raises(ValueError):
             settings.update({'model': model_patch(custom_params=custom_params)})
     assert settings.get()['model']['custom_params'] == {}
+
+
+def test_custom_params_accept_one_level_of_small_object(settings):
+    # The relay on the server stops DeepSeek thinking only with {"thinking": {"type": "disabled"}}.
+    params = {'thinking': {'type': 'disabled'}, 'seed': 7, 'options': {'a': 1, 'b': None, 'c': 0.5, 'd': True}}
+    updated = settings.update({'model': model_patch(custom_params=params)})
+    assert updated['model']['custom_params'] == params
+    provider_entry = dict(updated['model'], id='no_think', name='不思考', custom_params={'thinking': {'type': 'disabled'}})
+    stored = settings.update({'providers': [provider_entry]})['providers'][0]
+    assert stored['custom_params'] == {'thinking': {'type': 'disabled'}}
 
 
 def test_custom_params_accepts_normal_provider_specific_scalars(settings):
@@ -171,6 +185,15 @@ async def test_request_payload_never_lets_custom_params_override_core_fields(pro
     assert payload['max_tokens'] == 1000
     for blocked in ('n', 'max_completion_tokens', 'tools', 'tool_choice', 'stream', 'reasoning_effort'):
         assert blocked not in payload
+
+
+@pytest.mark.anyio
+async def test_a_one_level_object_parameter_reaches_the_request(provider_setup):
+    cfg, _, provider, transport, calls, _ = provider_setup
+    cfg['model'].update(custom_params={'thinking': {'type': 'disabled'}})
+    transport(lambda request: (calls.append(json.loads(request.content)), httpx.Response(200, json=reply_payload()))[1])
+    await provider.complete([{'role': 'user', 'content': 'hello'}])
+    assert calls[-1]['thinking'] == {'type': 'disabled'}
 
 
 @pytest.mark.anyio

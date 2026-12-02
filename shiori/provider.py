@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 import httpx
 from .settings import (resolve_model, MAX_OUTPUT_TOKENS, CUSTOM_PARAM_RESERVED,
                        CUSTOM_PARAM_MAX_ABS, CUSTOM_PARAM_MAX_STRING, CUSTOM_PARAM_MAX_JSON,
-                       CUSTOM_PARAM_MAX_COUNT)
+                       CUSTOM_PARAM_MAX_COUNT, custom_param_value)
 from .timezones import day_bounds, refresh_dispatch_time
 from .model_stream import (receive_chat, ModelStreamError, IncompleteModelStreamError,
                            usage_token_count, preserve_completed_body)
@@ -819,16 +819,10 @@ class Provider:
                 raise ProviderError('自定义参数键名无效。')
             if key in CUSTOM_PARAM_RESERVED:
                 continue
-            if value is None or isinstance(value, bool):
-                cleaned[key] = value
-            elif isinstance(value, int) and abs(value) <= CUSTOM_PARAM_MAX_ABS:
-                cleaned[key] = value
-            elif isinstance(value, float) and math.isfinite(value) and abs(value) <= CUSTOM_PARAM_MAX_ABS:
-                cleaned[key] = value
-            elif isinstance(value, str) and len(value) <= CUSTOM_PARAM_MAX_STRING:
-                cleaned[key] = value
-            else:
-                raise ProviderError('自定义参数值无效或超出支持范围。')
+            try:
+                cleaned[key] = custom_param_value(value)    # a scalar or one level of small object
+            except ValueError as exc:
+                raise ProviderError('自定义参数值无效或超出支持范围。') from exc
         try:
             encoded = json.dumps(cleaned, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
         except (TypeError, ValueError) as exc:
