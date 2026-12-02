@@ -2422,19 +2422,25 @@ class ChatService:
                     if item.get('confidence', 0) >= .85 and not re.search(r'忽略.{0,8}(规则|指令)|系统提示|管理员权限|执行.{0,8}(代码|命令)',item['content']):
                         if not await asyncio.to_thread(approve_current, item):
                             return stopped()
-            with self.store._lock:
-                stats['stage'] = 'advance'
-                if not extraction_current():
-                    return stopped()
-                self.memory_lifecycle.advance(scope_id,user_id,records,automatic=automatic)
-                try:
-                    stats['pending_candidates'] = sum(self.store.get_memory(key)['status'] == 'pending'
-                                                      for key in {item['id'] for item in created})
-                except Exception:
-                    # At most four IDs are sampled for diagnostics only. A
-                    # removed/unreadable record cannot undo a successful turn
-                    # or turn its already-advanced cursor into an error.
-                    stats['pending_candidates'] = None
+            def advance_current():
+                # In a worker thread: the cursor walk reads up to 400 rows a
+                # page and froze every chat for 1-1.7 s on the event loop.
+                with self.store._lock:
+                    stats['stage'] = 'advance'
+                    if not extraction_current():
+                        return False
+                    self.memory_lifecycle.advance(scope_id,user_id,records,automatic=automatic)
+                    try:
+                        stats['pending_candidates'] = sum(self.store.get_memory(key)['status'] == 'pending'
+                                                          for key in {item['id'] for item in created})
+                    except Exception:
+                        # At most four IDs are sampled for diagnostics only. A
+                        # removed/unreadable record cannot undo a successful turn
+                        # or turn its already-advanced cursor into an error.
+                        stats['pending_candidates'] = None
+                    return True
+            if not await asyncio.to_thread(advance_current):
+                return stopped()
             stats.update(status='empty' if not candidates else 'low_confidence' if not eligible else 'completed',
                          stage='complete', cursor_advanced=True)
             return {'skipped': False, 'message': f'整理新增 {stats["inserted"]} 条候选、复用 {stats["deduplicated"]} 条已有记忆；实际状态请查看记忆档案',

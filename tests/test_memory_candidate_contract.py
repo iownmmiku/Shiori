@@ -264,3 +264,24 @@ async def test_pending_count_read_failure_cannot_fail_an_already_advanced_turn(r
     assert not any(x['kind'] == 'memory_error' for x in e.store.list_events(50))
     assert e.chat.memory_lifecycle.pending('web:default', 'owner') == []
     assert e.chat.memory_lifecycle._details('web:default', 'owner')['last_error'] == ''
+
+
+@pytest.mark.anyio
+async def test_the_cursor_advances_in_a_worker_thread_not_on_the_event_loop(runtime, monkeypatch):
+    """Advancing the cursor walks the chat's messages a page at a time; on the event loop it froze
+    every chat for 1-1.7 s after an extraction (server, 2026-12-01)."""
+    e = runtime
+    e.model.answer = lambda records: [candidate(records)]
+    seen, real = [], e.chat.memory_lifecycle.advance
+
+    def advance(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            seen.append('loop')
+        except RuntimeError:
+            seen.append('thread')
+        return real(*args, **kwargs)
+    monkeypatch.setattr(e.chat.memory_lifecycle, 'advance', advance)
+    assert not (await e.chat._extract('web:default', 'owner'))['skipped']
+    assert seen == ['thread']
+    assert report(e)['cursor_advanced'] and e.chat.memory_lifecycle.pending('web:default', 'owner') == []
