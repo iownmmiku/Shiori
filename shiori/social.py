@@ -18,6 +18,7 @@ from .provider import (ProviderTimeoutError, ProviderConnectionError, ProviderRa
 from .timezones import local_now, current_time_context, message_anchor, message_time_context
 from .planner_result import PlanValidationError, parse_plan
 from .image_captions import NOTE as IMAGE_NOTE
+from .chat_prompts import speaker_relation
 
 # A message with only pictures is marked neutrally. Older builds stored a
 # request instead, which read as if the member had asked someone to look.
@@ -76,6 +77,7 @@ ECHO_COOLDOWN_SECONDS = 120.0
 # usual boosts after joining in or being told off, so catching up never
 # turns into a burst. Nothing is said without a message worth joining.
 DAILY_MIN_FLOOR = 40.0
+RELATION_THRESHOLD_DROP = 25.0   # how much readier she is to join in when a special relation speaks
 DAILY_PACE_START_MINUTE = 8 * 60
 DAILY_COUNT_SECONDS = 60.0
 _UNWANTED = re.compile(
@@ -593,6 +595,14 @@ class SocialEngine:
             self._said_today[scope['id']] = (day, said, time.monotonic())
         return {'target': target, 'due': min(target, int(target * share + 0.5)), 'said': said}
 
+    def _speaker_relation(self, scope, user_id):
+        """The chat persona's special relation to this speaker (chat_prompts.py), or None."""
+        try:
+            persona = self.store.get_persona(scope.get('persona_id', 'default'))
+        except (KeyError, AttributeError, TypeError):
+            return None
+        return speaker_relation(persona, scope['id'], user_id)
+
     def _recent_partner(self, scope, user_id):
         """The bot answered this member within the follow-up window."""
         window = max(0, float(_value(scope, 'followup_seconds', 90)))
@@ -956,6 +966,7 @@ class SocialEngine:
         identity = resolved_identity(cfg, scope)
         text = str(message.get('content', '')).strip()
         metadata = message.get('metadata') or {}
+        relation = self._speaker_relation(scope, user_id)
         key = (scope_id, user_id)
         private = ':private:' in scope_id or scope_id.startswith('web:')
         raw_at = bool(metadata.get('at_bot', direct and not private))
@@ -1030,6 +1041,9 @@ class SocialEngine:
             options = self._planner_options(scope)
             daily = self.daily_progress(scope)
             eagerness, threshold = options.get('eagerness', 50), self.reply_threshold(scope_id, options, daily)
+            if relation and threshold <= 100:
+                # Someone the persona is close to (a special relation): she joins in more readily.
+                threshold = max(DAILY_MIN_FLOOR, round(threshold - RELATION_THRESHOLD_DROP, 1))
             cooldown = max(0, float(_value(scope, 'cooldown_seconds', 20)))
             if time.monotonic() - self._last_reply.get(scope_id, -float('inf')) < cooldown:
                 addressed_only = '群级冷却中，本轮不回复'
@@ -1037,14 +1051,14 @@ class SocialEngine:
                 addressed_only = '本时段主动接话已达上限，本轮仅观察'
             elif threshold > 100:
                 addressed_only = '刚主动接过话，接话门槛暂时高于满分，本轮仅观察'
-            if addressed_only and not self._recent_partner(scope, user_id):
+            if addressed_only and not (relation or self._recent_partner(scope, user_id)):
                 return decide('skip', addressed_only, semantic=False)
             failure = getattr(self, '_planner_failures', {}).get(scope_id, {})
             remaining = failure.get('until', 0) - time.monotonic()
             if remaining > 0:
                 return decide('skip', 'Planner 连续失败后的短暂退避，本轮仅观察', semantic=False,
                               error_code='planner_backoff', retry_after_ms=round(remaining * 1000))
-            if options.get('local_filter', 'on') == 'on':
+            if options.get('local_filter', 'on') == 'on' and not relation:
                 kind = self._local_filter(scope, message, cfg)
                 if kind:
                     try:
@@ -1115,7 +1129,7 @@ class SocialEngine:
                    {x['id'] for x in self._safe_bot_records(scope_id, user_id, blocked)})
         visible = [x for x in records if x['id'] not in blocked]
         partners = self._partners(visible, message, bot_ids)
-        if self._recent_partner(scope, user_id):
+        if relation or self._recent_partner(scope, user_id):
             partners.add(str(user_id))
         partner = str(user_id) in partners
         local_verdict = None
@@ -1308,7 +1322,8 @@ class SocialEngine:
                         score = UNSCORED_REPLY_VALUE if choice['action'] == 'reply' else 0
                     gate = {'value': score, 'threshold': threshold, 'eagerness': eagerness,
                             'scored': choice.get('value') is not None, **({'audience': audience} if audience else {}),
-                            **({'daily_min': daily} if daily else {})}
+                            **({'daily_min': daily} if daily else {}),
+                            **({'relation': relation['relation']} if relation else {})}
                     if addressed and not partner:
                         # Nothing marks it as said to the bot and the speaker
                         # was not talking with it: the Planner's guess is

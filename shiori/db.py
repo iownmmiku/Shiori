@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 from .timezones import config_zone, ingress_times
-from .chat_prompts import check_extra_prompt, check_persona_prompts
+from .chat_prompts import check_extra_prompt, check_persona_prompts, clean_relations
 from .memory_events import normalize_episode, episode_content
 from .memory_quality import NEAR_DUPLICATE, similarity
 
@@ -629,6 +629,8 @@ class Store:
                 record[field] = _text(record[field], field)
             record["description"] = _text(record["description"], "description", required=False)
             check_persona_prompts(record)
+            if "relations" in record:
+                record["relations"] = clean_relations(record["relations"])
             if not isinstance(record["color"], str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", record["color"]):
                 raise ValueError("color 必须为十六进制颜色")
             return self._write("personas", record, ())

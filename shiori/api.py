@@ -28,7 +28,7 @@ from .provider import Provider
 from .settings import Settings, resolve_model, DEFAULTS
 from .search import SearchError
 from .tools import calculate, read_public
-from .chat_prompts import DEFAULT_GROUP_PROMPT, DEFAULT_PRIVATE_PROMPT, check_extra_prompt, check_persona_prompts
+from .chat_prompts import DEFAULT_GROUP_PROMPT, DEFAULT_PRIVATE_PROMPT, check_extra_prompt, check_persona_prompts, clean_relations
 
 
 def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
@@ -595,6 +595,8 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
         if not str(data.get('name', '')).strip() or len(str(data.get('system_prompt', ''))) > 6000:
             raise ValueError('人格名称必填，设定不超过 6000 字')
         check_persona_prompts(data)
+        if 'relations' in data:
+            data['relations'] = clean_relations(data['relations'])
         if 'interests' in data:
             if not isinstance(data['interests'], list) or len(data['interests']) > 12 or any(not isinstance(x, str) or not 1 <= len(x.strip()) <= 80 for x in data['interests']):
                 raise ValueError('兴趣最多 12 项，每项 1—80 字')
