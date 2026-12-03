@@ -163,16 +163,37 @@ async def test_a_merged_batch_is_judged_message_by_message(store):
     await social.close()
 
 
+class Captions:
+    """Stands in for image_captions.ImageCaptions: which messages were described."""
+    def __init__(self):
+        self.described = set()
+
+    def covers(self, message_id):
+        return message_id in self.described
+
+    async def wait(self, message_id, timeout_ms=None):
+        return None
+
+    def get(self, message_id):
+        return ['一张截图'] if message_id in self.described else []
+
+
 @pytest.mark.anyio
-async def test_pictures_go_to_the_planner_while_captions_describe_them(store):
-    planner = Planner()
+async def test_only_pictures_being_described_go_to_the_planner(store):
+    planner, captions = Planner(), Captions()
     settings = Settings('on')
     settings.config['image_captions']['enabled'] = True
     social = SocialEngine(store, settings, planner)
-    await social.plan(store.get_scope(GROUP), say(store, '303', '[图片]', images=PICTURE))
-    assert len(planner.calls) == 1
+    social.image_captions = captions
+    described = say(store, '303', '[图片]', images=PICTURE)
+    captions.described.add(described['id'])
+    await social.plan(store.get_scope(GROUP), described)
+    assert len(planner.calls) == 1                       # the Planner is shown what is in it
+    await social.plan(store.get_scope(GROUP), say(store, '404', '[图片]', images=PICTURE))
+    assert len(planner.calls) == 1                       # not described: skipped as with captions off
+    assert events(store, 'planner_local_skip')[0]['local_filter']['kind'] == 'picture'
     await social.plan(store.get_scope(GROUP), say(store, '303', '笑死'))
-    assert len(planner.calls) == 1 and len(events(store, 'planner_local_skip')) == 1
+    assert len(planner.calls) == 1 and len(events(store, 'planner_local_skip')) == 2
     await social.close()
 
 

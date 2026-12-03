@@ -595,6 +595,17 @@ class SocialEngine:
             self._said_today[scope['id']] = (day, said, time.monotonic())
         return {'target': target, 'due': min(target, int(target * share + 0.5)), 'said': said}
 
+    def caption_wanted(self, scope, message):
+        """Whether a group picture is worth describing: she might answer it (image_captions.py)."""
+        text = re.sub(r'\s+', '', str(message.get('content') or ''))
+        if _PLACEHOLDER.sub('', text):
+            return True                     # words come with the picture
+        metadata = message.get('metadata') or {}
+        if metadata.get('at_bot') or metadata.get('reply_to_bot'):
+            return True
+        user_id = str(message.get('user_id', ''))
+        return bool(self._recent_partner(scope, user_id) or self._speaker_relation(scope, user_id))
+
     def _speaker_relation(self, scope, user_id):
         """The chat persona's special relation to this speaker (chat_prompts.py), or None."""
         try:
@@ -628,7 +639,10 @@ class SocialEngine:
     def _local_filter(self, scope, message, cfg, partners=None):
         """The local pre-filter's verdict for an unprompted batch: a kind from LOCAL_FILTER_LABELS, or None."""
         batch = self._batch_messages(scope['id'], message)
-        described = bool((cfg.get('image_captions') or {}).get('enabled'))
+        # Only a picture that was (or is being) described can tell the Planner anything.
+        captions = getattr(self, 'image_captions', None)
+        described = (bool((cfg.get('image_captions') or {}).get('enabled')) and captions is not None
+                     and any(captions.covers(item.get('id')) for item in batch))
         kind = local_filter_kind(batch, pictures_described=described) if batch else None
         if not kind:
             return None

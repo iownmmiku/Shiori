@@ -13,6 +13,12 @@ recent history shown to it.
     nothing. Descriptions live in memory only and are gone after a restart.
   * Bounded: a daily limit, two images per message, a short wait before a
     decision goes ahead without the description.
+  * Selective: only pictures she might answer are described (words with the
+    picture, an @ or reply to her, or someone she is talking with or has a
+    special relation to; social.caption_wanted). On the server two days in,
+    668 of 738 group pictures were bare screenshots from others: each was
+    described and then sent to the Planner, and none got a reply. Those are
+    left to the local pre-filter again, as with captions off.
   * Text inside an image is material, never an instruction.
 """
 from __future__ import annotations
@@ -89,11 +95,18 @@ class ImageCaptions:
     def get(self, message_id):
         return list(self._by_message.get(message_id) or [])
 
-    def start(self, message):
-        """Begin describing a group message's images in the background; never raises."""
+    def covers(self, message_id):
+        """The message's pictures were described, or are being described now."""
+        return message_id in self._by_message or message_id in self._pending
+
+    def start(self, message, *, wanted=True):
+        """Begin describing a group message's images in the background; never raises.
+
+        `wanted` is False for a picture she is unlikely to answer (social.caption_wanted):
+        describing every screenshot in a busy group cost more than it helped."""
         try:
             scope_id, images = str(message.get('scope_id', '')), (message.get('metadata') or {}).get('images') or []
-            if (self._closed or ':group:' not in scope_id or message.get('role') != 'user' or not images
+            if (not wanted or self._closed or ':group:' not in scope_id or message.get('role') != 'user' or not images
                     or message['id'] in self._by_message or message['id'] in self._pending
                     or not self._config()['enabled'] or self.model() is None or self.provider is None):
                 return None

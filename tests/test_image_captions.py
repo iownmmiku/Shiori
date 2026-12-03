@@ -200,3 +200,56 @@ async def test_the_planner_and_the_prescreen_are_shown_the_descriptions(store):
     assert ic.NOTE not in system and 'current_images' not in payload and not any('images' in line for line in payload['history'])
     assert ps.case_from_planner({'signals': {'has_images': True}})['latest']['images'] is True
     await social.close()
+
+
+def bare(store, user='303', **metadata):
+    return store.add_message(GROUP, user, 'user', '[图片]', images=['https://img.test/shot.png'], **metadata)
+
+
+@pytest.mark.anyio
+async def test_only_pictures_she_might_answer_are_described(store):
+    # On the server 668 of 738 group pictures in a day were bare screenshots from others: each was
+    # described and sent to the Planner, and none got a reply.
+    settings = Settings()
+    social = SocialEngine(store, settings, None)
+    scope = store.get_scope(GROUP)
+    assert not social.caption_wanted(scope, bare(store))                       # a bare picture from anyone
+    assert social.caption_wanted(scope, store.add_message(GROUP, '303', 'user', '[图片]这个怎么打',
+                                                          images=['https://img.test/a.png']))
+    assert social.caption_wanted(scope, bare(store, at_bot=True))
+    assert social.caption_wanted(scope, bare(store, reply_to_bot=True))
+    social.note_reply(GROUP, '505')                                             # she is talking with 505
+    assert social.caption_wanted(scope, bare(store, '505'))
+    persona = store.get_persona(scope.get('persona_id', 'default'))
+    store.save_persona(dict(persona, relations=[{'account_id': '60606060', 'relation': '男朋友'}]))
+    assert social.caption_wanted(scope, bare(store, '60606060'))
+    assert not social.caption_wanted(scope, bare(store, '70707070'))
+    await social.close()
+
+
+@pytest.mark.anyio
+async def test_an_unwanted_picture_costs_nothing_and_is_not_covered(store):
+    vision = Vision(delay=0.05)
+    captions = ic.ImageCaptions(store, Settings(), vision, download=download)
+    skipped = bare(store)
+    assert captions.start(skipped, wanted=False) is None and not captions.covers(skipped['id'])
+    wanted = bare(store, '404')
+    task = captions.start(wanted)
+    assert captions.covers(wanted['id'])                                       # being described
+    await task
+    assert captions.covers(wanted['id']) and len(vision.calls) == 1             # described
+    await captions.close()
+
+
+@pytest.mark.anyio
+async def test_the_chat_describes_only_what_she_might_answer(store):
+    from shiori.chat import ChatService
+    chat = ChatService(store, Settings(), Vision())
+    chat.image_captions._download = download                                    # no network in tests
+    try:
+        stranger = await chat.observe(GROUP, '303', '[图片]', images=['https://img.test/b.png'], metadata={'group_id': '202'})
+        worded = await chat.observe(GROUP, '303', '[图片]这是什么', images=['https://img.test/c.png'], metadata={'group_id': '202'})
+        assert not chat.image_captions.covers(stranger['id'])
+        assert chat.image_captions.covers(worded['id'])
+    finally:
+        await chat.close()

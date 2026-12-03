@@ -329,7 +329,9 @@ class ChatService:
             raise ValueError('图片数量超过当前资源设置的上限，请减少图片或调整上下文设置')
         message = self.store.add_message(scope_id, str(user_id), 'user', text, **dict(metadata, images=images, observed=True))
         self.social.observe(scope_id, message)
-        self.image_captions.start(message)
+        # Only pictures she might answer are described (social.caption_wanted); a bare
+        # picture from anyone else is left to the local pre-filter, as with captions off.
+        self.image_captions.start(message, wanted=self.social.caption_wanted(scope, message))
         self.stickers.observe(message)
         self._capture_schedule_material(message)
         self._observed_counts[(scope_id, str(user_id))] += 1
