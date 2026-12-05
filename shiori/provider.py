@@ -21,7 +21,7 @@ from .settings import (resolve_model, MAX_OUTPUT_TOKENS, CUSTOM_PARAM_RESERVED,
                        CUSTOM_PARAM_MAX_ABS, CUSTOM_PARAM_MAX_STRING, CUSTOM_PARAM_MAX_JSON,
                        CUSTOM_PARAM_MAX_COUNT, custom_param_value)
 from .timezones import day_bounds, refresh_dispatch_time
-from .model_stream import (receive_chat, ModelStreamError, IncompleteModelStreamError,
+from .model_stream import (receive_chat, ModelStreamError, IncompleteModelStreamError, UpstreamStreamError,
                            usage_token_count, preserve_completed_body)
 from .chat_preview import emit_preview, preview_active
 from .timing import add_duration
@@ -931,6 +931,20 @@ class Provider:
                             scope_id=scope_id, purpose=purpose, provider_id=cfg.get('id', 'default'),
                             **exc.diagnostics)
                         raise ProviderStreamError(str(exc), retryable=uncertain_fallback) from exc
+                    except UpstreamStreamError as exc:
+                        # Nothing of the answer arrived yet, so another model may answer instead.
+                        side_effect_free = not any(m.get('role') == 'tool' or m.get('tool_calls') for m in messages)
+                        if exc.empty_output and not exc.produced:
+                            self.store.add_event('model_output_budget', '模型思考用完了输出额度，服务返回“正文输出为空”，未采用结果',
+                                scope_id=scope_id, purpose=purpose, provider_id=cfg.get('id', 'default'),
+                                output_tokens=None, has_content=False, upstream_status=exc.status or None)
+                            raise ProviderOutputBudgetError(retryable=side_effect_free and purpose in (
+                                'chat', 'planner', 'summary', 'memory_extract', 'jargon_learning', 'expression_learning',
+                                'sticker_select')) from exc
+                        error = ProviderError(str(exc), retryable=side_effect_free and not exc.produced)
+                        if exc.code:
+                            error.status_code = exc.code
+                        raise error from exc
                     except ModelStreamError as exc:
                         raise ProviderError(str(exc)) from exc
                     if response.status_code >= 300:

@@ -44,6 +44,33 @@ class ModelStreamError(ValueError):
     pass
 
 
+class UpstreamStreamError(ModelStreamError):
+    """The service put an error object into the stream instead of finishing the answer.
+
+    The relay on the server does this when a thinking model spends its whole
+    output allowance before writing any text: {"error": {"code": 400, "status":
+    "EMPTY_MODEL_OUTPUT", "message": "正文输出为空…"}}. It used to be reported as
+    an invalid event, with the service's own words lost and no fallback.
+    """
+    def __init__(self, error, *, produced):
+        if isinstance(error, dict):
+            code, status, detail = error.get('code'), error.get('status') or error.get('type'), error.get('message')
+        else:
+            code, status, detail = None, None, error
+        self.code = code if isinstance(code, int) and not isinstance(code, bool) else None
+        self.status = str(status or '')[:60]
+        self.detail = ' '.join(str(detail or '').split())[:160]
+        self.produced = produced          # answer text or tool-call fragments had already arrived
+        label = ' '.join(str(part) for part in (self.code, self.status) if part)
+        super().__init__('模型服务在回复中途返回错误' + (f'（{label}）' if label else '')
+                         + (f'：{self.detail}' if self.detail else ''))
+
+    @property
+    def empty_output(self):
+        """The answer came out empty because thinking used up the allowance."""
+        return self.status == 'EMPTY_MODEL_OUTPUT' or '正文输出为空' in self.detail
+
+
 class IncompleteModelStreamError(ModelStreamError):
     def __init__(self, *, done, finished, tool_calls, received_bytes):
         suffix = '，未执行工具' if tool_calls else '，未采用残缺回复'
@@ -219,7 +246,7 @@ async def _receive_chat(client, url, payload, headers, *, first_token_seconds, c
                 # Recognize a policy stop before optional usage/error fields:
                 # a malformed trailer must not replace a known filter outcome.
                 if item.get('error') and not content_filtered:
-                    raise ValueError()
+                    raise UpstreamStreamError(item['error'], produced=bool(''.join(content).strip() or calls))
                 if item.get('usage') is not None:
                     if not isinstance(item['usage'], dict):
                         raise ValueError()
@@ -242,6 +269,8 @@ async def _receive_chat(client, url, payload, headers, *, first_token_seconds, c
                     raise  # A dispatch/authority guard is never an optional trailer.
                 if content_filtered:
                     return  # Malformed optional trailers cannot revive this result.
+                if isinstance(exc, UpstreamStreamError):
+                    raise
                 raise ModelStreamError('模型流返回无效事件，未使用不完整结果') from exc
 
         def line(value):
