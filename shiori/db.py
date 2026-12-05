@@ -23,6 +23,7 @@ from typing import Any
 from uuid import uuid4
 from .timezones import config_zone, ingress_times
 from .chat_prompts import check_extra_prompt, check_persona_prompts, clean_relations
+from .relation_summary import check_relation_summary
 from .memory_events import normalize_episode, episode_content
 from .memory_quality import NEAR_DUPLICATE, similarity
 
@@ -531,7 +532,7 @@ class Store:
                       "plan_enabled": None, "trigger_at": None, "trigger_reply": None, "trigger_name": None, "proactive_reply": None,
                       "always_reply": False, "expression_learn": False, "expression_use": False, "context_compress": False,
                       "memory_space": "", "use_persona_knowledge": True, "echo_repeat": 0, "daily_min_replies": 0,
-                      "extra_prompt": "",
+                      "extra_prompt": "", "relation_summary": "",
                       "planner_min_interval_ms": None, "planner_daily_calls": None,
                       "planner_daily_tokens": None, "planner_max_age_ms": None, "planner_eagerness": None,
                       "settings": {}, **previous, **incoming}
@@ -556,6 +557,10 @@ class Store:
             if type(record["daily_min_replies"]) is not int or not 0 <= record["daily_min_replies"] <= 50:
                 raise ValueError("每天至少说几次须为 0（关闭）到 50")
             check_extra_prompt(record["extra_prompt"])
+            check_relation_summary(record["relation_summary"])
+            for field in ("relation_summary_by", "relation_summary_at", "relation_summary_through", "relation_summary_run_at"):
+                if record.get(field) is not None and (not isinstance(record[field], str) or len(record[field]) > 40):
+                    raise ValueError(field + " 格式不正确")
             for field in ("trigger_at", "trigger_reply", "trigger_name", "plan_enabled", "proactive_reply", "debounce_enabled"):
                 for container in (record, record['settings']):
                     if container.get(field) is not None:

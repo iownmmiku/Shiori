@@ -9,10 +9,11 @@ const attr = (html, name) => decode(html.match(new RegExp(`\\b${name}="([^"]*)"`
 // getForm and save handlers. It contains no reply-mode or inheritance logic.
 function formFrom(html) {
   const controls = [];
-  for (const match of html.matchAll(/<input\b[^>]*>|<select\b[^>]*>[\s\S]*?<\/select>/g)) {
+  for (const match of html.matchAll(/<input\b[^>]*>|<select\b[^>]*>[\s\S]*?<\/select>|<textarea\b[^>]*>[\s\S]*?<\/textarea>/g)) {
     const markup = match[0], name = attr(markup, 'name');
     if (!name) continue;
     const control = {name, type:attr(markup,'type'), value:attr(markup,'value'), checked:/\schecked(?:\s|>)/.test(markup)};
+    if (markup.startsWith('<textarea')) control.value = decode(markup.replace(/^<textarea\b[^>]*>|<\/textarea>$/g, ''));
     if (markup.startsWith('<select')) {
       control.options = [...markup.matchAll(/<option\b([^>]*)>([\s\S]*?)<\/option>/g)].map(option => ({value:attr(option[1], 'value'), label:decode(option[2]), selected:/\bselected\b/.test(option[1])}));
       control.value = (control.options.find(option => option.selected) || control.options[0])?.value ?? '';
@@ -100,6 +101,15 @@ async function main(){
       limits:['merge_window_ms','daily_tokens','planner_min_interval_ms','planner_daily_calls','planner_daily_tokens','planner_max_age_ms','allow_mcp']}))
     for(const name of names)assert.ok(groups[group].includes(`name="${name}"`),`${name} belongs in ${group}`);
   for(const name of ['echo_repeat','daily_min_replies','extra_prompt','debounce_enabled'])assert.ok(modalHTML.includes(`name="${name}"`),`${name} still offered`);
+  assert.ok(!modalHTML.includes('name="relation_summary"'),'a group has no current relation');
+  // A QQ private chat has its own current relation (relation_summary.py), with a button to summarize it now.
+  const privateChat={id:'qq:private:42',name:'私聊',relation_summary:'你们是恋人',relation_summary_by:'auto',relation_summary_at:'2026-12-05T16:00:00Z'};
+  ui.scopeModal(privateChat);
+  assert.ok(modalHTML.includes('name="relation_summary"')&&modalHTML.includes('你们是恋人')&&modalHTML.includes('现在总结')&&modalHTML.includes('她总结的'));
+  form=formFrom(modalHTML);ui.captureScopeForm(form);form.get('relation_summary').value='已经在交往';
+  await sandbox.saveModal('scope',form);
+  assert.deepEqual(payload(),{relation_summary:'已经在交往'},'only the edited text is sent');
+  assert.equal(calls.at(-1)[0],'/api/scopes/qq%3Aprivate%3A42');
   const bound={id:'qq:group:2',name:'继承配置群',profile_id:'main',trigger_at:false,trigger_name:false};
   ui.scopeModal(bound);await sandbox.saveModal('scope',formFrom(modalHTML));
   assert.ok(!('trigger_at' in payload())&&!('trigger_name' in payload()),'unchanged inherited values must not become overrides');

@@ -29,6 +29,7 @@ from .settings import Settings, resolve_model, DEFAULTS
 from .search import SearchError
 from .tools import calculate, read_public
 from .chat_prompts import DEFAULT_GROUP_PROMPT, DEFAULT_PRIVATE_PROMPT, check_extra_prompt, check_persona_prompts, clean_relations
+from .relation_summary import INTERNAL_FIELDS as RELATION_INTERNAL_FIELDS, check_relation_summary, relation_scope
 
 
 def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
@@ -103,6 +104,7 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
             await scheduler.start()
             await chat.knowledge.start()
             await chat.memory_lifecycle.start()
+            await chat.relation_summaries.start()
             await chat.character_schedule.start()
             await topic_starter.start()
             from .delivery import release_outbox_history
@@ -514,6 +516,16 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
             raise ValueError('每天至少说几次须为 0（关闭）到 50')
         if 'extra_prompt' in data:
             check_extra_prompt(data['extra_prompt'])
+        # The current relation (relation_summary.py): the owner's text; the bookkeeping fields are the service's own.
+        for key in RELATION_INTERNAL_FIELDS:
+            data.pop(key, None)
+        if 'relation_summary' in data:
+            check_relation_summary(data['relation_summary'])
+            data['relation_summary'] = ' '.join(data['relation_summary'].split())
+            if data['relation_summary'] and not relation_scope(data['id']):
+                raise ValueError('只有 QQ 私聊有当前关系')
+            data['relation_summary_by'] = 'manual'
+            data['relation_summary_at'] = datetime.now(timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')
         for key, minimum, maximum in (('cooldown_seconds', 0, 600), ('merge_window_ms', 0, 2000), ('followup_seconds', 0, 600)):
             if key in data:
                 try:
@@ -573,6 +585,10 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
 
     @app.get('/api/scopes')
     async def scopes(): return store.list_scopes()
+
+    @app.post('/api/scopes/{id}/relation-summary')
+    async def summarize_relation(id: str):
+        return await chat.relation_summaries.summarize(id)
 
     @app.post('/api/scopes/{id}/inherit')
     async def inherit_scope(id: str):
