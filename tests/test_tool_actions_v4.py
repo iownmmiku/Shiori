@@ -390,3 +390,39 @@ async def test_real_web_api_request_generation_invalidates_prior_approval(tmp_pa
     finally:
         await chat.close()
         store.close()
+
+
+def test_a_save_redacts_only_the_runs_that_changed(tmp_path):
+    # The ledger (200 runs, 2.4 MB on the server) is rewritten on the event loop when a tool
+    # starts and when it ends; redacting every run again froze every chat for 1-3.6 s.
+    from types import SimpleNamespace
+    settings = Settings()
+    reads = []
+    original_get = settings.get
+    settings.get = lambda: reads.append(1) or original_get()
+    chat = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path, add_event=lambda *a, **k: None), settings=settings)
+    actions = ToolActions(chat, client=FakeMCPClient())
+    for n in range(30):
+        actions._add(scope_id='web:default', user_id='1', server_id='', server_name='内置工具', tool_name='web_search',
+                     arguments={'query': f'问题 {n}'}, status='succeeded', result={'text': f'结果 {n}'}, error='')
+    redacted = []
+    original_redact = actions._redact
+    actions._redact = lambda value, *rest: redacted.append(1) or original_redact(value, *rest)
+    reads.clear()
+    run = actions._runs[5]['id']
+    actions._update(run, result={'text': '新的结果，带 private-mcp-token-do-not-leak'})
+    assert len(reads) == 1                                  # the secrets are read once per save
+    assert len(redacted) <= 5                               # only the changed run's fields
+    saved = json.loads((tmp_path / 'tool_runs.json').read_text('utf-8'))
+    assert len(saved) == 30 and 'private-mcp-token-do-not-leak' not in json.dumps(saved, ensure_ascii=False)
+    assert next(x for x in saved if x['id'] == run)['result']['text'].endswith('[已隐藏]')
+    # A secret configured later is hidden in runs that did not change.
+    actions._redact = original_redact
+    settings.config['providers'] = [dict(DEFAULTS['model'], id='m1', name='m1', api_key='结果 7')]
+    actions._update(actions._runs[0]['id'], status='succeeded')
+    saved = json.loads((tmp_path / 'tool_runs.json').read_text('utf-8'))
+    assert next(x for x in saved if x['arguments'] == {'query': '问题 7'})['result']['text'] == '[已隐藏]'
+    # What list() hands out is a copy; changing it does not touch the ledger.
+    listed = actions.list()
+    listed[0]['result'] = 'changed'
+    assert actions.list()[0]['result'] != 'changed'

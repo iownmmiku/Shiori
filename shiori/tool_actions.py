@@ -78,6 +78,7 @@ class ToolActions:
         self.path = self.store.data_dir / 'tool_runs.json'
         self._lock = threading.RLock()
         self._catalog, self._status, self._runs = {}, {}, []
+        self._public_cache = {}                 # run id -> (change key, redacted run); see _public_run
         self._refresh_jobs, self._refresh_backoff = {}, {}
         self._closed = False
         self.recovery_warning = ''
@@ -113,12 +114,17 @@ class ToolActions:
     def _identity(config):
         return hashlib.sha256(encoded({k: config.get(k) for k in ('id', 'url', 'token')}).encode()).hexdigest()
 
-    def _redact(self, value):
+    def _secrets(self):
         cfg = self.settings.get()
         secrets = [getattr(self.settings, 'token', ''), cfg['model'].get('api_key'), cfg['onebot'].get('access_token'), cfg['qq_official'].get('app_secret')]
         secrets += [x.get('api_key') for x in cfg.get('providers', [])] + [x.get('token') for x in cfg.get('mcp_servers', [])]
         secrets += [x.get('api_key') for x in cfg.get('provider_sources', [])]
         secrets += [x.get('api_key') for x in cfg.get('search_providers', [])]
+        return tuple(secrets)
+
+    def _redact(self, value, secrets=None):
+        if secrets is None:
+            secrets = self._secrets()
         def clean(item):
             if isinstance(item, str):
                 for secret in secrets:
@@ -130,13 +136,25 @@ class ToolActions:
         return clean(value)
 
     def _save(self):
-        while len(encoded(self._runs[-200:])) > 4*1024*1024:
+        # Each save rewrites the whole ledger (up to 200 runs, 2.4 MB on the server)
+        # and runs on the event loop: once when a tool starts, once when it ends.
+        # Redacting every run again, with a full copy of the settings for every
+        # field, froze every chat for 1-3.6 s per save; unchanged runs now reuse
+        # their redacted form (_public_run) and the secrets are read once.
+        secrets = self._secrets()
+        while True:
+            data = [self._public_run(x, secrets, shared=True) for x in self._runs[-200:]]
+            text = encoded(data)
+            if len(text) <= 4*1024*1024:
+                break
             removable = next((x for x in self._runs if x.get('status') not in ('pending','running')), None)
             if removable is None: raise ValueError('工具记录空间已满，请先处理待审批操作')
             self._runs.remove(removable)
-        data = [self._public_run(x) for x in self._runs[-200:]]
+        live = {x['id'] for x in self._runs}
+        for key in [key for key in self._public_cache if key not in live]:
+            del self._public_cache[key]
         tmp = self.path.with_suffix('.tmp')
-        tmp.write_text(encoded(data), 'utf-8')
+        tmp.write_text(text, 'utf-8')
         tmp.replace(self.path)
 
     def _get(self, run_id):
@@ -165,11 +183,22 @@ class ToolActions:
         with self._lock:
             return [self._public_run(x) for x in reversed(self._runs) if (not scope_id or x.get('scope_id') == scope_id) and (not status or x.get('status') == status)]
 
-    def _public_run(self, item):
-        result = copy.deepcopy(item)
-        for key in ('arguments','result','error','tool_name','server_name'):
-            if key in result: result[key] = self._redact(result[key])
-        return result
+    def _public_run(self, item, secrets=None, *, shared=False):
+        """A run as saved and shown, secrets hidden. The redacted form is kept until the run
+        changes (every change sets updated_at) or the secrets do; `shared` returns that kept
+        object itself, for callers that only read it."""
+        if secrets is None:
+            secrets = self._secrets()
+        key = (item.get('updated_at'), item.get('status'), hash(secrets))
+        cached = self._public_cache.get(item.get('id'))
+        if cached is None or cached[0] != key:
+            result = copy.deepcopy(item)
+            for field in ('arguments','result','error','tool_name','server_name'):
+                if field in result: result[field] = self._redact(result[field], secrets)
+            cached = (key, result)
+            if isinstance(item.get('id'), str):
+                self._public_cache[item['id']] = cached
+        return cached[1] if shared else copy.deepcopy(cached[1])
 
     def export_history(self):
         """Export evidence for human review, without executable requests or secrets."""
