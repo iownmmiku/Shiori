@@ -13,6 +13,10 @@ def _now():
 def _stamp(value):
     return value.astimezone(timezone.utc).isoformat(timespec='microseconds').replace('+00:00','Z')
 
+def _lane(scope):
+    """'group' for a group chat, 'private' for a one-to-one chat (QQ private, the local chat)."""
+    return 'group' if ':group:' in str(scope or '') else 'private'
+
 def _date(value):
     parsed=datetime.fromisoformat(value.replace('Z','+00:00'))
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
@@ -129,23 +133,37 @@ class MemoryLifecycle:
             state[3]=''
             self._save(scope,user,state,processed_source_ids=sorted(processed),failure_count=0)
 
-    def allowed(self,require_model=True,*,automatic=False):
+    # Group chats and one-to-one chats (QQ private, the local chat) each have their own daily
+    # allowance and pacing. With one shared allowance the 500-odd group members took nearly all
+    # of it (55-60 group attempts a day against 0-2 private), and a long private chat on the
+    # server went from 10-24 to 12-05 with none of its 1148 later messages remembered.
+    _LANE_SQL={'group':"LIKE '%:group:%'",'private':"NOT LIKE '%:group:%'"}
+
+    def allowed(self,require_model=True,*,automatic=False,scope=None,lane=None):
+        """Whether an extraction may be claimed now. With `scope` (or `lane`: 'group' / 'private')
+        only that lane's attempts count; with neither, all of them do."""
         config=self.chat.settings.get()
         limit=config['memory'].get('daily_extractions',60)
         if not limit:return False
         model=resolve_model(config,'memory')
         if require_model and (not model.get('model') or not model.get('base_url')):return False
+        lane=lane or (_lane(scope) if scope is not None else None)
+        usage_lane=f" AND coalesce(json_extract(data,'$.scope_id'),'') {self._LANE_SQL[lane]}" if lane else ''
+        event_lane=f" AND coalesce(json_extract(data,'$.details.scope_id'),'') {self._LANE_SQL[lane]}" if lane else ''
         now=_now()
         start,end=day_bounds(config,now=now)
         with self.store._lock:
-            used=self.store._conn.execute("SELECT COUNT(*) FROM usage WHERE created_at>=? AND created_at<? AND json_extract(data,'$.purpose')='memory_extract'",(start,end)).fetchone()[0]
-            claimed=self.store._conn.execute("SELECT COUNT(*) FROM events WHERE kind='memory_extract_attempt' AND created_at>=? AND created_at<?",(start,end)).fetchone()[0]
+            used=self.store._conn.execute("SELECT COUNT(*) FROM usage WHERE created_at>=? AND created_at<? AND json_extract(data,'$.purpose')='memory_extract'"+usage_lane,(start,end)).fetchone()[0]
+            claimed=self.store._conn.execute("SELECT COUNT(*) FROM events WHERE kind='memory_extract_attempt' AND created_at>=? AND created_at<?"+event_lane,(start,end)).fetchone()[0]
             if max(used,claimed)>=limit:return False
             if automatic:
-                latest=self.store._conn.execute("SELECT created_at FROM events WHERE kind='memory_extract_attempt' ORDER BY created_at DESC LIMIT 1").fetchone()
+                latest=self.store._conn.execute("SELECT created_at FROM events WHERE kind='memory_extract_attempt'"+event_lane+" ORDER BY created_at DESC LIMIT 1").fetchone()
                 interval=(_date(end)-_date(start)).total_seconds()/limit
                 if latest and (now-_date(latest[0])).total_seconds()<interval:return False
         return True
+
+    def _allowed_lanes(self):
+        return {lane for lane in ('private','group') if self.allowed(automatic=True,lane=lane)}
 
     def claim(self,scope,user,*,automatic=False):
         with self.store._lock,self.store._conn:
@@ -153,14 +171,14 @@ class MemoryLifecycle:
             # Serialize the read-and-claim even across Store connections. The
             # durable claim remains spent on failures and across restarts.
             if not self.store._conn.in_transaction:self.store._conn.execute('BEGIN IMMEDIATE')
-            if not self.allowed(require_model=False,automatic=automatic):return False
+            if not self.allowed(require_model=False,automatic=automatic,scope=scope):return False
             self.store.add_event('memory_extract_attempt','记忆整理配额已使用',scope_id=scope,user_id=str(user),automatic=automatic)
             return True
 
     def observe(self,scope,user):
         cfg=self.chat.settings.get()['memory']
         key=(scope,str(user))
-        if key in self.pending_jobs or not self.allowed(automatic=True) or not self.ready(*key):return
+        if key in self.pending_jobs or not self.allowed(automatic=True,scope=scope) or not self.ready(*key):return
         records=self.pending(scope,str(user),cfg.get('extraction_messages',6),automatic=True)
         if len(records)>=cfg.get('extraction_messages',6):
             job=asyncio.create_task(self.chat._extract(scope,str(user),automatic=True))
@@ -186,8 +204,9 @@ class MemoryLifecycle:
     # (520 on the server), each with a quota check and cursor reads, and froze
     # every chat for 1-2 s once every 24 minutes (2026-12-01).
     def _poll_candidates(self,now):
-        """(pairs in the order the poll tries them, whether recent pairs go first); None while paced."""
-        if not self.allowed(automatic=True) or self.chat.settings.get()['paused']:return None
+        """(pairs in the order the poll tries them, whether recent pairs go first, lanes with room); None while paced."""
+        lanes=self._allowed_lanes()
+        if not lanes or self.chat.settings.get()['paused']:return None
         with self.store._lock:
             pairs=self.store._conn.execute("SELECT scope_id,user_id,MAX(created_at) AS latest FROM messages WHERE role='user' GROUP BY scope_id,user_id").fetchall()
             cursors=self.store._conn.execute("SELECT json_extract(data,'$.details.scope_id'),json_extract(data,'$.details.user_id'),json_extract(data,'$.details.last_attempt') FROM events WHERE kind='memory_cursor'").fetchall()
@@ -204,14 +223,17 @@ class MemoryLifecycle:
         candidates.sort(key=lambda row:(row[0],row[1]))
         candidates.sort(key=lambda row:row[2],reverse=True)
         candidates.sort(key=lambda row:attempts.get((row[0],row[1]),''))
-        return candidates,self._recent_turn()
+        # One-to-one chats first: there one person is talking to her, and what they said matters most.
+        candidates.sort(key=lambda row:_lane(row[0])=='group')
+        return candidates,self._recent_turn(),lanes
 
-    def _next_pair(self,candidates,start,recent,now,idle):
-        """Index of the next pair worth extracting at or after start, or None."""
+    def _next_pair(self,candidates,start,recent,now,idle,lanes=('private','group')):
+        """Index of the next pair worth extracting at or after start, or None; only pairs whose lane has room."""
         for index in range(start,len(candidates)):
             scope,user,stamp=candidates[index]
             key=(scope,user)
             try:
+                if _lane(scope) not in lanes:continue
                 if (now-stamp).total_seconds()<idle or (recent and stamp<now-timedelta(days=1)):continue
                 if key in self.pending_jobs or not self.ready(*key,now=now):continue
                 if not self._pending(*key,1,recent=recent):continue
@@ -226,12 +248,12 @@ class MemoryLifecycle:
         now=_now()
         found=await asyncio.to_thread(self._poll_candidates,now)
         if found is None:return
-        candidates,recent_turn=found
+        candidates,recent_turn,lanes=found
         idle=self.chat.settings.get()['memory'].get('extraction_idle_seconds',180)
         for recent in ((True,False) if recent_turn else (False,)):
             index=0
             while True:
-                index=await asyncio.to_thread(self._next_pair,candidates,index,recent,now,idle)
+                index=await asyncio.to_thread(self._next_pair,candidates,index,recent,now,idle,lanes)
                 if index is None:break
                 scope,user,_=candidates[index];index+=1
                 if (scope,user) in self.pending_jobs:continue   # a message started it meanwhile
@@ -242,7 +264,8 @@ class MemoryLifecycle:
                     except Exception:pass
                     self._report_error(exc,scope)
                 # Only an extraction spends quota or restarts the pacing interval.
-                if not await asyncio.to_thread(self.allowed,automatic=True):return
+                lanes=await asyncio.to_thread(self._allowed_lanes)
+                if not lanes:return
 
     async def start(self):
         if self.task and not self.task.done():return

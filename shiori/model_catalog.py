@@ -207,8 +207,12 @@ class ModelCatalog:
                 providers = [dict(item, **{key: value for key, value in payload.items() if key in _MODEL_FIELDS})
                              if item['id'] == model_id else item for item in config['providers']]
                 modified = next(item for item in providers if item['id'] == model_id)
-                if any(item['id'] != model_id and item.get('source_id') == modified.get('source_id') and item['model'] == modified['model']
-                       for item in providers if modified.get('source_id')):
+                previous = next(item for item in config['providers'] if item['id'] == model_id)
+                # Only a rename onto another entry's model is refused: two entries of the same model
+                # with different settings (one with thinking switched off, say) stay editable.
+                renamed = (modified['model'], modified.get('source_id')) != (previous['model'], previous.get('source_id'))
+                if renamed and any(item['id'] != model_id and item.get('source_id') == modified.get('source_id') and item['model'] == modified['model']
+                                   for item in providers if modified.get('source_id')):
                     raise ValueError('该供应商已添加同名模型')
                 self.settings.update({'providers': providers})
             return next(item for item in self.snapshot()['models'] if item['id'] == model_id)

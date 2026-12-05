@@ -50,19 +50,41 @@ def seed(env, user='42', count=2, *, age=timedelta(hours=1)):
         env.clock[0] = now
 
 
-def test_automatic_claims_are_paced_globally_and_survive_restart(runtime):
+def test_automatic_claims_are_paced_per_lane_and_survive_restart(runtime):
+    # Group chats and one-to-one chats each have their own pace and allowance (2026-12-05: with one
+    # shared allowance the group members took nearly all of it and a private chat went weeks
+    # without a memory).
     env = runtime
-    assert env.lifecycle.claim('web:default', '42', automatic=True)
-    assert not env.lifecycle.claim('qq:group:2', '43', automatic=True)
+    assert env.lifecycle.claim('web:default', '42', automatic=True)             # one-to-one lane
+    assert not env.lifecycle.claim('qq:private:7', '7', automatic=True)          # same lane: paced
+    assert env.lifecycle.claim('qq:group:2', '43', automatic=True)               # the group lane has its own pace
+    assert not env.lifecycle.claim('qq:group:3', '44', automatic=True)
     env.lifecycle = MemoryLifecycle(env.chat)
     env.clock[0] += timedelta(minutes=23, seconds=59)
     assert not env.lifecycle.allowed(automatic=True)
+    assert not env.lifecycle.allowed(automatic=True, lane='group') and not env.lifecycle.allowed(automatic=True, scope='qq:private:7')
     env.clock[0] += timedelta(seconds=1)
     assert env.lifecycle.claim('qq:group:2', '43', automatic=True)
     env.clock[0] += timedelta(hours=8)
     assert env.lifecycle.claim('web:default', '42', automatic=True)
     assert not env.lifecycle.claim('web:default', '42', automatic=True)
-    assert claim_count(env.store) == 3
+    assert claim_count(env.store) == 4
+
+
+def test_a_full_group_lane_leaves_private_chats_their_own_allowance(runtime):
+    env = runtime
+    env.config['memory']['daily_extractions'] = 3
+    for user in range(3):
+        assert env.lifecycle.claim('qq:group:2', str(user))                     # manual claims fill the group lane
+    assert not env.lifecycle.claim('qq:group:2', '9')
+    assert env.lifecycle.claim('qq:private:7', '7', automatic=True)
+    assert env.lifecycle._allowed_lanes() == set()                               # private paced now, group full
+    env.clock[0] += timedelta(hours=8, minutes=1)
+    assert env.lifecycle._allowed_lanes() == {'private'}
+    # Usage rows written before chats had lanes carry no chat: they count against the one-to-one lane.
+    for _ in range(3):
+        env.store.record_usage({'purpose': 'memory_extract'})
+    assert not env.lifecycle.allowed(automatic=True, lane='private')
 
 
 def test_manual_extraction_bypasses_pacing_but_consumes_the_same_cap(runtime):
@@ -300,5 +322,32 @@ async def test_poll_checks_the_quota_once_and_walks_pairs_off_the_event_loop(run
     assert calls == ['ready']
     assert checked.count(False) == 31                       # every pair checked, in a worker thread
     assert checked.count(True) == 1                         # only the claim's own check is on the loop
-    assert quota.count(False) == 2                          # before the walk and after the one extraction
+    assert quota.count(False) == 4                          # both lanes, before the walk and after the one extraction
     assert quota.count(True) == 1                           # the claim itself (inside the extraction)
+
+
+@pytest.mark.anyio
+async def test_private_chats_are_extracted_before_group_members(runtime):
+    env = runtime
+    now = env.clock[0]
+    env.clock[0] = now - timedelta(hours=2)
+    for user in ('g1', 'g2'):
+        env.store.add_message('qq:group:2', user, 'user', '群里说的话')
+        env.store.add_message('qq:group:2', user, 'user', '群里说的话二')
+    env.store.add_message('qq:private:7', '7', 'user', '私聊说的话')
+    env.store.add_message('qq:private:7', '7', 'user', '私聊说的话二')
+    env.clock[0] = now - timedelta(minutes=30)
+    for user in ('g1', 'g2'):
+        env.lifecycle.attempt('qq:group:2', user)                               # attempted earlier than the private chat would sort
+    env.clock[0] = now - timedelta(minutes=10)
+    env.lifecycle.attempt('qq:private:7', '7')
+    env.clock[0] = now
+    calls = []
+
+    async def extract(scope, user, **kwargs):
+        calls.append((scope, user))
+        assert env.lifecycle.claim(scope, user, automatic=True)
+    env.chat._extract = extract
+    await env.lifecycle._poll_once()
+    assert calls[0] == ('qq:private:7', '7')                                    # first, despite the later attempt
+    assert ('qq:group:2', 'g1') in calls[1:]                                    # the group lane still gets its turn

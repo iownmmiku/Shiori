@@ -2261,7 +2261,7 @@ class ChatService:
                 current_scope = self.store.get_scope(scope_id)
                 return (current_scope.get('enabled', True) and current_scope.get('auto_memory', True)
                         and not self.settings.get()['paused'] and self.social._allowed(scope_id)
-                        and ((claimed and self.settings.get()['memory'].get('daily_extractions',60)>0) or (not claimed and self.memory_lifecycle.allowed(require_model=False,automatic=automatic))))
+                        and ((claimed and self.settings.get()['memory'].get('daily_extractions',60)>0) or (not claimed and self.memory_lifecycle.allowed(require_model=False,automatic=automatic,scope=scope_id))))
             if not extraction_allowed():
                 return {'skipped': True, 'message': '当前对话已暂停或自动记忆已关闭，未调用模型'}
             records = self.memory_lifecycle.pending(scope_id,user_id,automatic=automatic)

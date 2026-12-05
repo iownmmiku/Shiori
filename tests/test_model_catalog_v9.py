@@ -321,3 +321,20 @@ def test_http_scope_model_selection_prevents_deletion_until_inherited(api):
     assert client.delete('/api/model-catalog/models/' + model_id).status_code == 400
     assert client.put('/api/scopes/web:default', json={'model_id': ''}).status_code == 200
     assert client.delete('/api/model-catalog/models/' + model_id).status_code == 200
+
+
+def test_two_entries_of_one_model_stay_editable_but_a_rename_cannot_collide(catalog):
+    # The server keeps a second deepseek entry with thinking switched off for some tasks; editing
+    # either entry used to be refused as "同名模型".
+    manager, _ = catalog
+    supplier = source(manager)
+    first = add(manager, supplier['id'], ['alpha'])['added'][0]
+    second = add(manager, supplier['id'], ['beta'])['added'][0]
+    config = manager.settings.get()
+    twin = dict(next(item for item in config['providers'] if item['id'] == first['id']), id='alpha_no_thinking', name='alpha（不思考）',
+                custom_params={'thinking': {'type': 'disabled'}})
+    manager.settings.update({'providers': config['providers'] + [twin]})
+    assert manager.update_model('alpha_no_thinking', {'name': 'alpha 不思考版'})['name'] == 'alpha 不思考版'
+    assert manager.update_model(first['id'], {'reasoning_effort': 'low'})['id'] == first['id']
+    with pytest.raises(ValueError, match='同名模型'):
+        manager.update_model(second['id'], {'model': 'alpha'})
