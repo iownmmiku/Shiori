@@ -128,6 +128,30 @@ async def test_a_doubtful_reply_or_a_change_meanwhile_leaves_memories_alone(runt
         chat.memory_consolidation.start()
 
 
+@pytest.mark.anyio
+async def test_a_chunk_the_model_cannot_finish_is_merged_as_two_halves(runtime, monkeypatch):
+    # 2026-12-06 trial on the server: one of seven 300-fragment chunks ran past the output allowance.
+    from shiori.provider import ProviderOutputBudgetError
+    store, chat, model = runtime
+    monkeypatch.setattr(memory_consolidation, 'SPLIT_MIN', 4)
+    fragments(store, [f'小林第{i}次摸了栗子的头' for i in range(10)])
+    seen = []
+
+    async def complete(messages, **kwargs):
+        material = json.loads(messages[1]['content'])['记忆']
+        seen.append(len(material))
+        if len(material) > 5:
+            raise ProviderOutputBudgetError()
+        return {'content': json.dumps([{'kind': 'fact', 'content': '小林常摸栗子的头', 'from': list(range(len(material)))}],
+                                      ensure_ascii=False), 'tool_calls': [], 'usage': {}}
+    model.complete = complete
+    chat.memory_consolidation.start()
+    await chat.memory_consolidation._task
+    state = chat.memory_consolidation.state
+    assert seen == [10, 5, 5]
+    assert (state['status'], state['chunks'], state['done'], state['created'], state['archived'], state['errors']) == ('done', 2, 2, 2, 10, 0)
+
+
 def test_the_owner_starts_and_reverts_it_through_the_api(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from shiori.api import create_app
