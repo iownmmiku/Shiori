@@ -82,6 +82,12 @@ TABLES = (
 )
 
 
+# Preferences every reply carries whatever was said (with pinned ones): how to address the person and
+# how to answer. Other likes compete in recall like any memory; before 2026-12-06 the three most
+# important likes took three of five memory slots in every reply.
+FIXED_PREFERENCE_PROPERTIES = ('preferred_name', 'avoid_name', 'reply_style')
+
+
 def _memory_property(record: dict) -> str:
     """Conservative single-value identities for legacy explicit self-facts."""
     raw = str(record.get("property") or "").strip()
@@ -1276,8 +1282,13 @@ class Store:
         allowed = None
         return result
 
-    def profile_preferences(self, scope_id: str, user_id: str, limit: int = 3, *, scope_allowed=None) -> list[dict]:
-        """Bounded chat projection; no full profile or summary allocation."""
+    def profile_preferences(self, scope_id: str, user_id: str, limit: int = 3, *, scope_allowed=None, fixed_only=False) -> list[dict]:
+        """Bounded chat projection; no full profile or summary allocation.
+
+        `fixed_only` keeps pinned preferences and FIXED_PREFERENCE_PROPERTIES, what a reply carries
+        whatever was said."""
+        fixed = (" AND (json_extract(data,'$.pinned') IS 1 OR json_extract(data,'$.property') IN ("
+                 + ','.join(f"'{name}'" for name in FIXED_PREFERENCE_PROPERTIES) + '))') if fixed_only else ''
         limit = _limit(limit, 50)
         with self._lock:
             scope = self.get_scope(scope_id)
@@ -1295,7 +1306,7 @@ class Store:
                     WHERE scope_id IN ({marks}) AND user_id=? AND kind='preference' AND status='active'
                     AND (valid_from IS NULL OR valid_from<=?) AND (valid_to IS NULL OR valid_to>?)
                     AND (scope_id=? OR (visibility='group' AND json_extract(data,'$.shareable') IS 1))
-                    AND (visibility!='private' OR ?=0)
+                    AND (visibility!='private' OR ?=0){fixed}
                     ORDER BY (json_extract(data,'$.pinned') IS 1) DESC,
                     CASE WHEN json_type(data,'$.importance') IN ('integer','real')
                       AND json_extract(data,'$.importance') BETWEEN 0 AND 1

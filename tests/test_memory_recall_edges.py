@@ -54,7 +54,7 @@ async def test_shared_preference_obeys_adapter_permission_without_stopping_targe
     store.upsert_scope({'id': 'qq:group:origin', 'memory_space': 'shared'})
     pref = fact(store, 'shared-pref', scope_id='qq:group:origin', kind='preference',
                 content='SHARED_PREF_MARKER 喜欢星辉咖啡', visibility='group', shareable=True, pinned=True)
-    own = fact(store, 'own-pref', kind='preference', content='OWN_PREF_MARKER 喜欢合作游戏')
+    own = fact(store, 'own-pref', kind='preference', content='OWN_PREF_MARKER 喜欢合作游戏', pinned=True)   # fixed slot (2026-12-06)
     if not origin_allowed:
         with store._lock, store._conn:
             for number in range(70):

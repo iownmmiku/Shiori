@@ -24,8 +24,8 @@ def recall_service():
     chat.settings = SimpleNamespace(get=lambda: {'memory': {'top_k': 8, 'semantic_timeout_seconds': 8}})
     chat.memory = SimpleNamespace(recall=recall)
     chat.social = SimpleNamespace(_allowed=lambda scope_id: True)
-    def profile_preferences(*args, scope_allowed):
-        assert scope_allowed is chat.social._allowed
+    def profile_preferences(*args, scope_allowed, fixed_only=False):
+        assert scope_allowed is chat.social._allowed and fixed_only
         return preferences
     chat.store = SimpleNamespace(profile_preferences=profile_preferences)
     return chat, calls
@@ -101,7 +101,7 @@ async def test_a_reply_carries_at_most_five_memories_by_default(tmp_path):
     chat.settings = SimpleNamespace(get=lambda: {'memory': {'semantic_timeout_seconds': 8}})
     chat.memory = SimpleNamespace(recall=recall)
     chat.social = SimpleNamespace(_allowed=lambda scope_id: True)
-    chat.store = SimpleNamespace(profile_preferences=lambda *args, scope_allowed: [
+    chat.store = SimpleNamespace(profile_preferences=lambda *args, scope_allowed, fixed_only=False: [
         {'id': f'preference-{index}', 'content': f'喜欢 {index}'} for index in range(3)])
     result = await chat._recall_context('qq:group:test', 'member', '咖啡', ['旅行计划', '音乐节'])
     assert calls == [5, 3, 3]

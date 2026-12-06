@@ -37,6 +37,12 @@ UTC = timezone.utc
 CHUNK_SIZE = 640
 CHUNK_OVERLAP = 96
 MAX_SEMANTIC_CHUNKS = 12
+# Filling in vectors for memories no search has touched yet (start_backfill): first pass after
+# BACKFILL_FIRST_DELAY, then BACKFILL_BATCHES batches every BACKFILL_INTERVAL while any are missing.
+BACKFILL_FIRST_DELAY = 60
+BACKFILL_INTERVAL = 30
+BACKFILL_IDLE_INTERVAL = 600
+BACKFILL_BATCHES = 4
 MAX_QUERY_CHARS = 512
 # Vector references read per page of a candidate scan; each page comes back as one row.
 SCAN_PAGE = 2048
@@ -417,7 +423,9 @@ class MemoryEngine:
         self._index_queue = asyncio.Queue(maxsize=8)
         self._index_pending = set()
         self._index_task = None
-        self._index_status = {'completed': 0, 'failed': 0, 'skipped': 0, 'last_error': None}
+        self._index_status = {'completed': 0, 'failed': 0, 'skipped': 0, 'last_error': None, 'backfill_queued': 0}
+        self._backfill_task = None
+        self._backfill_tried = set()
         self._prune_offset = 0
         self._foreground_busy = foreground_busy or (lambda: False)
         self._configure_resources()
@@ -779,6 +787,89 @@ class MemoryEngine:
             finally:
                 self._index_pending.difference_update(c['key'] for c in chunks)
                 self._index_queue.task_done()
+
+    def start_backfill(self):
+        """Fill in vectors for active memories no search has touched yet, a few batches at a time.
+
+        A memory gets its vector only once it comes up as a lexical candidate, so one that shares no
+        words with what people say could never be found by meaning. On 2026-12-06 merging old
+        fragments left 1,771 of 1,991 new memories without a vector.
+        """
+        if self._backfill_task is None or self._backfill_task.done():
+            self._backfill_task = asyncio.create_task(self._backfill_loop(), name='memory-vector-backfill')
+
+    async def _backfill_loop(self):
+        await asyncio.sleep(BACKFILL_FIRST_DELAY)
+        while not self._closed:
+            queued = 0
+            try:
+                queued = await self.backfill_vectors()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:        # these memories stay lexical-only; tried again next round
+                self._index_status['last_error'] = type(exc).__name__
+            await asyncio.sleep(BACKFILL_INTERVAL if queued else BACKFILL_IDLE_INTERVAL)
+
+    async def backfill_vectors(self, batches=BACKFILL_BATCHES):
+        """Queue up to `batches` batches of chunks whose memory has no vector; returns chunks queued.
+
+        Runs only when the index queue is idle and no reply is being prepared. Each memory version is
+        tried once per process; the index worker rechecks permission and visibility as for recall.
+        """
+        config = self._config()
+        options = config.get('memory') or {}
+        if (self._closed or not self.embedding_fn or not options.get('semantic_enabled', False)
+                or not options.get('background_indexing', True) or not self._index_queue.empty() or self._foreground_busy()):
+            return 0
+        plan = await asyncio.to_thread(self._backfill_plan, config, batches)
+        queued = 0
+        for scope_id, user_id, dimension, docs in plan:
+            count = self._queue_index(docs, scope_id, user_id, config, dimension)
+            if count:
+                queued += count
+                self._backfill_tried.update((doc.record['id'], doc.record['version']) for doc in docs)
+        self._index_status['backfill_queued'] += queued
+        return queued
+
+    def _backfill_plan(self, config, batches):
+        """[(scope_id, user_id, dimension, documents)] for active memories without a vector, most important first."""
+        with self._index_lock:
+            if self._closed:
+                return []
+            connection = self._connection()
+            known = None
+            # The dimension is learnt from the first recall's query vector; until then there is nothing to match.
+            for (signature,) in connection.execute('SELECT DISTINCT signature FROM vector_refs').fetchall():
+                row = connection.execute('SELECT dimension FROM vectors WHERE signature=? LIMIT 1', (signature,)).fetchone()
+                if row and self._signature(config, row[0]) == signature:
+                    known = row[0], signature
+                    break
+            if known is None:
+                return []
+            dimension, signature = known
+            have = set(connection.execute('SELECT memory_id, version FROM vector_refs WHERE signature=?', (signature,)).fetchall())
+        with self.store._lock:
+            # Only chats that exist: reading a scope that does not would create it.
+            rows = self.store._conn.execute(
+                "SELECT id, version, scope_id, user_id, json_extract(data,'$.importance') FROM memories "
+                "WHERE status='active' AND scope_id IN (SELECT id FROM scopes) "
+                "AND coalesce(json_extract(data,'$.property'),'')!='memory_relation'").fetchall()
+        tried = set(self._backfill_tried)
+        missing = [row for row in rows if (row[0], row[1]) not in have and (row[0], row[1]) not in tried]
+        missing.sort(key=lambda row: -(row[4] if type(row[4]) in (int, float) else 0.5))
+        owners = {}
+        for memory_id, _, scope_id, user_id, _ in missing:
+            owners.setdefault((scope_id, str(user_id)), []).append(memory_id)
+        plan = []
+        for (scope_id, user_id), ids in owners.items():
+            ids = ids[:batches * MAX_SEMANTIC_CHUNKS]
+            visible = self._visible(scope_id, user_id, config, record_ids=ids)
+            docs = _documents([visible[key] for key in ids if key in visible], self._term_cache.terms)
+            for start in range(0, len(docs), MAX_SEMANTIC_CHUNKS):
+                plan.append((scope_id, user_id, dimension, docs[start:start + MAX_SEMANTIC_CHUNKS]))
+                if len(plan) >= batches:
+                    return plan
+        return plan
 
     async def wait_for_index(self):
         """Explicitly await indexing for prebuild/maintenance and orderly exit."""
@@ -1618,6 +1709,8 @@ class MemoryEngine:
             self._closed = True
 
     def _cancel_indexing(self):
+        if self._backfill_task is not None and not self._backfill_task.done():
+            self._backfill_task.cancel()
         if self._index_task is not None and not self._index_task.done():
             self._index_task.cancel()
         while not self._index_queue.empty():
@@ -1627,6 +1720,7 @@ class MemoryEngine:
 
     async def aclose(self):
         self.close()
-        pending = [*self._query_jobs, *([self._index_task] if self._index_task is not None else [])]
+        pending = [*self._query_jobs, *([self._index_task] if self._index_task is not None else []),
+                   *([self._backfill_task] if self._backfill_task is not None else [])]
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)

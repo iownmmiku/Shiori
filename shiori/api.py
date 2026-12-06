@@ -105,6 +105,7 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
             await chat.knowledge.start()
             await chat.memory_lifecycle.start()
             await chat.relation_summaries.start()
+            chat.memory.start_backfill()
             await chat.character_schedule.start()
             await topic_starter.start()
             from .delivery import release_outbox_history

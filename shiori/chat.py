@@ -1080,7 +1080,7 @@ class ChatService:
     @timed('memory_recall_ms')
     async def _recall_context(self, scope_id, user_id, text,needed_info=None):
         memory_cfg = self.settings.get().get('memory', {})
-        top_k = memory_cfg.get('top_k', 5)   # the most memories one reply carries, preferences included
+        top_k = memory_cfg.get('top_k', 5)   # the most memories one reply carries, fixed preferences included
         deadline = SemanticBudget(asyncio.get_running_loop().time() + self._recall_budget_seconds(memory_cfg, text, needed_info))
         related = await self.memory.recall(scope_id, user_id, text, top_k, semantic_deadline=deadline)
         # The Planner may repeat the current question or another lookup. Compare
@@ -1096,7 +1096,7 @@ class ChatService:
                 related += await self.memory.recall(scope_id,user_id,query,min(3,top_k),semantic_deadline=deadline)
         with measure('memory_preferences_ms'):
             preferences = await asyncio.to_thread(self.store.profile_preferences, scope_id, user_id, 3,
-                                                scope_allowed=self.social._allowed)
+                                                scope_allowed=self.social._allowed, fixed_only=True)
         selected = {}
         for item in preferences + related:
             if item.get('property') == 'conversation_digest':
