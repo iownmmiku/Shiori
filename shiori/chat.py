@@ -298,6 +298,8 @@ class ChatService:
         from .memory_lifecycle import MemoryLifecycle
         self.memory_lifecycle=MemoryLifecycle(self)
         self.relation_summaries = RelationSummaries(self)
+        from .memory_consolidation import MemoryConsolidation
+        self.memory_consolidation = MemoryConsolidation(self)
         if getattr(self, 'character_schedule', None):
             self.character_schedule.reload()
 
@@ -2625,6 +2627,8 @@ class ChatService:
         await self.memory_lifecycle.close()
         if getattr(self, 'relation_summaries', None):
             await self.relation_summaries.close()
+        if getattr(self, 'memory_consolidation', None):
+            await self.memory_consolidation.close()
         if getattr(self,'runs',None):
             await self.runs.close()
         pending = set(self._jobs) | (self._active - {asyncio.current_task()})

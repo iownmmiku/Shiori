@@ -238,7 +238,7 @@ def resolved_identity(config, scope=None):
 
 def resolve_model(config, purpose='chat', *, model_id=None):
     """Keep configured legacy routes; new task routes can inherit chat."""
-    aliases = {'jargon_learning': 'memory', 'expression_learning': 'memory', 'memory_extract': 'memory', 'relation_summary': 'memory', 'context_digest': 'summary','knowledge':'summary','sticker_select':'planner'}
+    aliases = {'jargon_learning': 'memory', 'expression_learning': 'memory', 'memory_extract': 'memory', 'relation_summary': 'memory', 'memory_consolidation': 'memory', 'context_digest': 'summary','knowledge':'summary','sticker_select':'planner'}
     route = aliases.get(purpose, purpose)
     route = route if route in ('planner','memory', 'gate', 'summary', 'distillation', 'embedding') else 'chat'
     provider_id = config.get('routing', {}).get(route, '') if model_id is None else model_id

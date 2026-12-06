@@ -351,3 +351,21 @@ async def test_private_chats_are_extracted_before_group_members(runtime):
     await env.lifecycle._poll_once()
     assert calls[0] == ('qq:private:7', '7')                                    # first, despite the later attempt
     assert ('qq:group:2', 'g1') in calls[1:]                                    # the group lane still gets its turn
+
+
+def test_the_idle_poll_waits_for_a_full_batch_or_a_day(runtime):
+    # 2026-12-06: the poll used to extract any one unread message after the idle time, so most
+    # extractions read a handful of lines and half of them found nothing worth keeping.
+    env = runtime
+    env.config['memory']['extraction_messages'] = 4
+    seed(env, count=3, age=timedelta(hours=2))
+    stamp = env.clock[0] - timedelta(hours=2)
+    pick = lambda: env.lifecycle._next_pair([('web:default', '42', stamp)], 0, False, env.clock[0], 180)
+    assert pick() is None                                                       # three of four: wait
+    seed(env, count=1, age=timedelta(hours=1))
+    assert pick() == 0                                                          # a full batch
+    other = runtime.store.add_message('web:default', '43', 'user', '只说了一句')
+    quiet = lambda: env.lifecycle._next_pair([('web:default', '43', env.clock[0])], 0, False, env.clock[0] + timedelta(minutes=5), 180)
+    assert other and quiet() is None
+    env.clock[0] += timedelta(hours=24, minutes=1)
+    assert env.lifecycle._next_pair([('web:default', '43', env.clock[0] - timedelta(hours=24))], 0, False, env.clock[0], 180) == 0

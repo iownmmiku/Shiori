@@ -896,6 +896,27 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
     async def memory_organization_review(id:str,payload:dict=Body(...)):
         return chat.memory.review_organization(id,str(payload.get('scope_id','web:default')),str(payload.get('user_id','owner')),str(payload.get('action','')))
 
+    # Merging each person's fragmentary memories (memory_consolidation.py); started by the owner.
+    @app.get('/api/memory/consolidation')
+    async def memory_consolidation_state(scope_id: str | None = None):
+        groups = await asyncio.to_thread(chat.memory_consolidation.groups, scope_id)
+        return {**chat.memory_consolidation.state, 'eligible': {'people': len(groups), 'fragments': sum(len(items) for _, items in groups)}}
+
+    @app.post('/api/memory/consolidation')
+    async def memory_consolidation_start(payload: dict = Body(default={})):
+        scope_id = payload.get('scope_id') or None
+        if scope_id is not None and not isinstance(scope_id, str):
+            raise ValueError('scope_id 须为文字')
+        groups = await asyncio.to_thread(chat.memory_consolidation.groups, scope_id)   # reads every memory: off the loop
+        return chat.memory_consolidation.start(scope_id, groups)
+
+    @app.post('/api/memory/consolidation/revert')
+    async def memory_consolidation_revert(payload: dict = Body(...)):
+        run_id = payload.get('run_id')
+        if not isinstance(run_id, str) or not run_id.startswith('consolidation-'):
+            raise ValueError('请给出要撤销的合并编号')
+        return await asyncio.to_thread(chat.memory_consolidation.revert, run_id)
+
     @app.get('/api/memories/{id}/conflicts')
     async def memory_conflicts(id: str):
         return chat.memory.conflicts(id)

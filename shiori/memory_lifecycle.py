@@ -13,6 +13,8 @@ def _now():
 def _stamp(value):
     return value.astimezone(timezone.utc).isoformat(timespec='microseconds').replace('+00:00','Z')
 
+BATCH_MAX_WAIT_SECONDS=24*3600
+
 def _lane(scope):
     """'group' for a group chat, 'private' for a one-to-one chat (QQ private, the local chat)."""
     return 'group' if ':group:' in str(scope or '') else 'private'
@@ -228,7 +230,13 @@ class MemoryLifecycle:
         return candidates,self._recent_turn(),lanes
 
     def _next_pair(self,candidates,start,recent,now,idle,lanes=('private','group')):
-        """Index of the next pair worth extracting at or after start, or None; only pairs whose lane has room."""
+        """Index of the next pair worth extracting at or after start, or None; only pairs whose lane has room.
+
+        A pair waits for a full batch (`extraction_messages`) like a message-triggered extraction does;
+        someone who says little is still remembered once their oldest unread message is
+        BATCH_MAX_WAIT_SECONDS old. Before 2026-12-06 any one unread message was extracted after the
+        idle time, so most extractions read a handful of lines and half of them found nothing."""
+        need=max(1,int(self.chat.settings.get()['memory'].get('extraction_messages',6)))
         for index in range(start,len(candidates)):
             scope,user,stamp=candidates[index]
             key=(scope,user)
@@ -236,7 +244,9 @@ class MemoryLifecycle:
                 if _lane(scope) not in lanes:continue
                 if (now-stamp).total_seconds()<idle or (recent and stamp<now-timedelta(days=1)):continue
                 if key in self.pending_jobs or not self.ready(*key,now=now):continue
-                if not self._pending(*key,1,recent=recent):continue
+                rows=self._pending(*key,need,recent=recent)
+                if not rows:continue
+                if len(rows)<need and _date(rows[0]['created_at'])>now-timedelta(seconds=BATCH_MAX_WAIT_SECONDS):continue
                 return index
             except Exception as exc:
                 try:self.attempt(*key,type(exc).__name__)
