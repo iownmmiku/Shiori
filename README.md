@@ -1,14 +1,14 @@
-# Shiori 0.2.6
+# Shiori 0.2.7
 
 ![Shiori 与看板娘佐藤栞](site/assets/banner.jpg)
 
 看板娘是佐藤栞。下载与介绍页：<https://iownmmiku.github.io/Shiori/>
 
-> **[0.2.6 正式版](https://github.com/iownmmiku/Shiori/releases/tag/v0.2.6)**：她在回复前会读群里发的链接（标题和简介），QQ 分享卡片转成文字；QQ 群可以设“每天至少说几次”；每个人格有自己的群聊和私聊提示词，每个会话还能补充一段；人格里可以按 QQ 号设“特别关系”（比如爸爸、男朋友）；某项功能多数调用没成功时私聊提醒管理员，“运行概览”新增“功能状况”；机器人配置和会话设置按用途重新分组。自动记忆整理不再让所有聊天卡住 1—2 秒，黑话学习失败后会放慢，运行日志只留 30 天。修复图片描述几乎全部被截断。详见[更新日志](RELEASE_NOTES.md)。
+> **[0.2.7 正式版](https://github.com/iownmmiku/Shiori/releases/tag/v0.2.7)**：QQ 私聊多了“当前关系”，她每天按聊天自己总结一次你们现在的关系，回复时照着这层关系说话；早先版本留下的大量零碎记忆可以合并成少量完整的记忆（可撤销）；每次回复带的记忆更多是和这句话有关的，没被检索碰到过的记忆也会在后台补上语义向量；私聊和群聊的记忆整理各用各的名额，聊天停下来后也攒够消息再整理。群里没人搭话的截图不再逐张描述；模型服务在流里报错时会换备用模型；自定义模型参数支持一层对象（比如关闭思考）。详见[更新日志](RELEASE_NOTES.md)。
 
 > 主仓库为 `iownmmiku/Shiori`；旧 `mikubot` 仓库是没有安装文件的迁移说明占位仓库。**0.1.6 及更早版本无法在应用内更新，请从本仓库发行页手动下载安装包覆盖安装，继续使用原数据目录。**
 
-本次版本为 **0.2.6（正式版）**，GitHub 标签为 `v0.2.6`。提供 Windows 安装版、便携版与源码部署；安装包和便携包无需 Python，源码支持 Python 3.11–3.13。
+本次版本为 **0.2.7（正式版）**，GitHub 标签为 `v0.2.7`。提供 Windows 安装版、便携版与源码部署；安装包和便携包无需 Python，源码支持 Python 3.11–3.13。
 
 本机运行的 AI 聊天机器人与任务助手。预装可删除的原创人格佐藤栞（东京的高二学生，轻音社贝斯手，嘴硬心软的傲娇，也是看板娘），支持独立聊天、QQ 接入、记忆、黑话学习、人格蒸馏和管理员电脑任务。
 
@@ -22,15 +22,15 @@
 
 ## 下载与选择
 
-请下载 **[0.2.6 正式版](https://github.com/iownmmiku/Shiori/releases/tag/v0.2.6)**，在发行记录的 Assets 中获取。安装包未做 Windows 代码签名，系统可能出现 SmartScreen 提示；运行前核对旁置的同名 `.sha256`。
+请下载 **[0.2.7 正式版](https://github.com/iownmmiku/Shiori/releases/tag/v0.2.7)**，在发行记录的 Assets 中获取。安装包未做 Windows 代码签名，系统可能出现 SmartScreen 提示；运行前核对旁置的同名 `.sha256`。
 
 | 文件 | 适合谁 | 使用方式 |
 | --- | --- | --- |
-| [shiori-0.2.6-Windows-Setup.exe](https://github.com/iownmmiku/Shiori/releases/download/v0.2.6/shiori-0.2.6-Windows-Setup.exe) | Windows 用户，推荐 | 一键安装 |
-| [shiori-0.2.6-Windows-x64.zip](https://github.com/iownmmiku/Shiori/releases/download/v0.2.6/shiori-0.2.6-Windows-x64.zip) | 希望解压即用 | 完整解压后运行 `shiori.exe` |
-| [shiori-0.2.6-source.zip](https://github.com/iownmmiku/Shiori/releases/download/v0.2.6/shiori-0.2.6-source.zip) | 希望运行或修改代码 | 安装 Python 3.12，按下方命令启动 |
+| [shiori-0.2.7-Windows-Setup.exe](https://github.com/iownmmiku/Shiori/releases/download/v0.2.7/shiori-0.2.7-Windows-Setup.exe) | Windows 用户，推荐 | 一键安装 |
+| [shiori-0.2.7-Windows-x64.zip](https://github.com/iownmmiku/Shiori/releases/download/v0.2.7/shiori-0.2.7-Windows-x64.zip) | 希望解压即用 | 完整解压后运行 `shiori.exe` |
+| [shiori-0.2.7-source.zip](https://github.com/iownmmiku/Shiori/releases/download/v0.2.7/shiori-0.2.7-source.zip) | 希望运行或修改代码 | 安装 Python 3.12，按下方命令启动 |
 
-0.2.0 到 0.2.5 的用户可在右上角“版本与更新”重新检查，选择 `v0.2.6` 切换；升级前另存完整数据副本。历史版本见 [Releases](https://github.com/iownmmiku/Shiori/releases)。
+0.2.0 到 0.2.6 的用户可在右上角“版本与更新”重新检查，选择 `v0.2.7` 切换；升级前另存完整数据副本。历史版本见 [Releases](https://github.com/iownmmiku/Shiori/releases)。
 
 安装版和便携版无需 Python、Node 或 Git，默认打开独立桌面窗口。它们不包含模型账号、API Key、QQ 客户端或 NapCat/SnowLuma，需要自行准备。模型调用按所选服务商规则计费。
 
