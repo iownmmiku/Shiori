@@ -68,10 +68,11 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
     router = Router()
     scheduler = TaskScheduler(store, settings, router)
 
-    def loop_stalled(seconds, stack):
+    def loop_stalled(seconds, stack, busy=()):
         # The first frame in this project says more than a library's own.
         where = next((line for line in stack if line.startswith('shiori/')), stack[0] if stack else '')
-        store.add_event('loop_stall', '主循环停顿，期间所有对话都在等待', seconds=seconds, where=where, stack=stack)
+        extra = {'busy': list(busy)} if busy else {}
+        store.add_event('loop_stall', '主循环停顿，期间所有对话都在等待', seconds=seconds, where=where, stack=stack, **extra)
         alerts.stalled(seconds)
     loop_watch = LoopWatch(loop_stalled)
     alerts = Alerts(settings, store, onebot.send)

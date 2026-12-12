@@ -1,6 +1,7 @@
 """Loop watch (loop_watch.py): a stalled event loop is reported with where it
 was, a loop that keeps turning is not, and the watch can never hurt the loop."""
 import asyncio
+import threading
 import time
 
 import pytest
@@ -20,7 +21,7 @@ def hold_the_loop(seconds):
 
 
 def watch(seen, **options):
-    return LoopWatch(lambda seconds, stack: seen.append((seconds, stack)), stall_seconds=0.2, beat_seconds=0.05, **options)
+    return LoopWatch(lambda seconds, stack, busy: seen.append((seconds, stack, busy)), stall_seconds=0.2, beat_seconds=0.05, **options)
 
 
 @pytest.mark.anyio
@@ -62,7 +63,7 @@ async def test_reports_are_capped_and_a_failing_recorder_is_harmless():
     await watcher.stop()
     assert len(seen) == 1
 
-    def broken(seconds, stack):
+    def broken(seconds, stack, busy):
         seen.append('called')
         raise RuntimeError('database is locked')
     watcher = LoopWatch(broken, stall_seconds=0.2, beat_seconds=0.05)
@@ -73,6 +74,35 @@ async def test_reports_are_capped_and_a_failing_recorder_is_harmless():
     assert seen[-1] == 'called' and not watcher._task.done()
     await watcher.stop()
     await watcher.stop()  # stopping twice is fine
+
+
+def hold_the_store(started, release):
+    started.set()
+    release.wait(5)
+
+
+@pytest.mark.anyio
+async def test_a_stall_also_names_the_other_threads_busy_in_project_code():
+    # The loop usually stalls waiting for the store lock; the holder is another thread.
+    seen, started, release = [], threading.Event(), threading.Event()
+    holder = threading.Thread(target=hold_the_store, args=(started, release), name='fixture-holder')
+    holder.start()
+    started.wait(2)
+    watcher = watch(seen, project=('tests/',))
+    try:
+        await watcher.start()
+        await asyncio.sleep(0.15)
+        hold_the_loop(0.6)
+        await asyncio.sleep(0.2)
+    finally:
+        await watcher.stop()
+        release.set()
+        holder.join(2)
+    assert len(seen) == 1
+    busy = seen[0][2]
+    mine = [item for item in busy if item['thread'] == 'fixture-holder']
+    assert len(mine) == 1 and any(line.endswith(' hold_the_store') for line in mine[0]['stack'])
+    assert all(any(line.startswith('tests/') for line in item['stack']) for item in busy)
 
 
 def test_the_event_is_stored_and_shown_as_a_warning(tmp_path):
