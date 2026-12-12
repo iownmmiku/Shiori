@@ -1282,6 +1282,28 @@ class MemoryEngine:
                 "items": combined[:limit], "results": combined[:limit], "related": related, "semantic": semantic,
                 "tokenizer": "英文整词＋中文词典分词/二字片段/低权重单字", "algorithm": "BM25 k1=1.2 b=0.75" + (" + weighted RRF" if mode == "hybrid" else "")}
 
+    async def warm_query(self, scope_id: str, user_id: str, query: str) -> bool:
+        """Compute the query vector a coming recall will ask for, under the same key and guard.
+
+        Only the derived vector is cached (query_cache_ttl_seconds); nothing is recalled, ranked
+        or shown, and permissions are checked again when the recall runs. Failures are ignored:
+        the recall then simply computes it itself.
+        """
+        if not self.embedding_fn or not isinstance(query, str) or not query.strip() or len(query) > 12000:
+            return False
+        config = self._config()
+        ttl, count = self._query_options()
+        if (self._closed or not ttl or not count or not config.get('memory', {}).get('semantic_enabled', False)
+                or not self._permission(scope_id, config)):
+            return False
+        try:
+            await self._query_vector(query, scope_id, str(user_id), self._generation, self._request_config(config))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return False
+        return True
+
     async def recall(self, scope_id: str, user_id: str, query: str, limit: int = 8, *, semantic_deadline=None) -> list[dict]:
         return (await self.inspect(scope_id, user_id, query, limit, semantic_deadline=semantic_deadline))["items"]
 

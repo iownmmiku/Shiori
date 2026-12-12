@@ -1774,6 +1774,7 @@ class ConversationFlow:
         self._planner_batches = {}
         self._planner_locks = defaultdict(asyncio.Lock)
         self._debounce_batches = {}
+        self._warm_tasks = set()
         self._debounce_counts = defaultdict(int)
         self._debounce_keys = defaultdict(int)
         self._debounce_epochs = defaultdict(int)
@@ -2118,9 +2119,31 @@ class ConversationFlow:
                      if key[1] == 'group' else self.allowed(scope_id, user_id)) and scope.get('enabled', True)
                 and resolved_identity(self.settings.get(), scope) == batch['identity'])
 
+    def _warm_recall(self, key, batch, warmed):
+        """While waiting for the person to finish, compute the query vector the reply's memory
+        recall will ask for (0.6 s at the median on the server, 12-12), so the reply finds it cached.
+        Private chats, and group turns said to her (most other group lines get no reply). A new
+        message changes the text, so it is warmed again. Returns how many entries are covered."""
+        entries = batch['entries']
+        if not entries or len(entries) == warmed:
+            return warmed
+        if key[1] == 'group' and not any(entry.get('direct') for entry in entries):
+            return warmed
+        warm = getattr(getattr(self.chat, 'memory', None), 'warm_query', None)
+        if warm is None:
+            return len(entries)
+        # The same text and actor the reply passes to recall (ChatService.respond / respond_group).
+        text = '\n'.join(entry['text'] for entry in entries).strip()
+        task = asyncio.create_task(warm(key[0], str(entries[-1]['message']['user_id']), text), name='memory-warm-query')
+        self._warm_tasks.add(task)
+        task.add_done_callback(self._warm_tasks.discard)
+        return len(entries)
+
     async def _wait_debounce(self, key, batch):
         scope_id, _user_id = key
+        warmed = 0
         while self._debounce_current(key, batch):
+            warmed = self._warm_recall(key, batch, warmed)
             options = resolved_debounce(self.settings.get(), self.store.get_scope(scope_id))
             deadline = min(batch['last_at'] + options['seconds'], batch['created_at'] + options['max_wait_seconds'])
             remaining = deadline - time.monotonic()
