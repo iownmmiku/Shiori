@@ -53,6 +53,7 @@ def share_card_text(raw):
 IMAGE_RESOLVE_TIMEOUT = 10.0
 QUOTE_CHARS = 300               # a quoted message, as the chat model is shown it
 FORWARD_MAX_LINES, FORWARD_LINE_CHARS, FORWARD_MAX_CHARS = 30, 200, 3000
+MAX_MESSAGE_IMAGES = 3  # pictures one QQ message can bring, a forwarded chat's included
 
 
 class _RateLimited:
@@ -417,7 +418,7 @@ class OneBotBridge:
                 card = share_card_text(data.get('data'))
                 if card:
                     text.append(('\n' if ''.join(text).strip() else '') + card)
-            elif kind == 'image' and len(images) < 3:
+            elif kind == 'image' and len(images) < MAX_MESSAGE_IMAGES:
                 source = str(data.get('url') or data.get('file') or '')
                 if source.startswith('http://'):
                     try: host=(urlsplit(source).hostname or '').lower()
@@ -499,8 +500,10 @@ class OneBotBridge:
         forwards = self._forwards(payload)
         if forwards:
             # A forwarded chat has no text of its own; without this it was dropped as empty.
-            expanded = await self._forward_text(forwards[0])
+            # Its first pictures go with it, in the same three-picture room as a plain message.
+            expanded, inner = await self._forward_text(forwards[0], room=MAX_MESSAGE_IMAGES - len(images))
             text = f'{text}\n{expanded}' if text else expanded
+            images = images + inner
         if any(image.startswith('onebot-image:') for image in images):
             # Persist the original attachment and collect the whole turn first.
             # A slow connector lookup must not let later text overtake its image.
@@ -670,16 +673,17 @@ class OneBotBridge:
         return {'reply_to_sender_name': name, 'reply_to_text': ' '.join(text.split())[:QUOTE_CHARS],
                 'reply_to_image_count': len(images), 'reply_to_unverified': True}
 
-    async def _forward_text(self, data):
-        """A forwarded chat as lines of “name：text”, read from the segment or the connector."""
+    async def _forward_text(self, data, room=0):
+        """A forwarded chat as lines of “name：text”, read from the segment or the connector,
+        and up to `room` of its pictures (they were only “[图片]” to the model before 12-12)."""
         nodes = data.get('content') if isinstance(data.get('content'), list) else None
         if nodes is None and data.get('id'):
             identifier = str(data['id'])
             result = await self._api('get_forward_msg', {'message_id': identifier, 'id': identifier})
             nodes = result.get('messages') if isinstance(result, dict) else result
         if not isinstance(nodes, list) or not nodes:
-            return '【合并转发的聊天记录，内容读不到】'
-        lines, used = [], 0
+            return '【合并转发的聊天记录，内容读不到】', []
+        lines, used, pictures = [], 0, []
         for node in nodes:
             if not isinstance(node, dict):
                 continue
@@ -696,7 +700,10 @@ class OneBotBridge:
                 break
             lines.append(line)
             used += len(line)
-        return '【合并转发的聊天记录】\n' + '\n'.join(lines)
+            pictures.extend(images[:max(0, room - len(pictures))])
+        header = (f'【合并转发的聊天记录，附上了其中前 {len(pictures)} 张图片】' if pictures
+                  else '【合并转发的聊天记录】')
+        return header + '\n' + '\n'.join(lines), pictures
 
     async def send(self, scope_id, text, *, metadata=None):
         if not self._allowed(scope_id):

@@ -153,8 +153,11 @@ async def test_a_forwarded_chat_is_read_and_kept(runtime):
         await finish(chat, bridge)
     assert connector.actions[0]['action'] == 'get_forward_msg' and connector.actions[0]['params']['message_id'] == 'fw-1'
     stored = next(m for m in store.list_messages(SCOPE) if m['role'] == 'user')
-    assert stored['content'] == '【合并转发的聊天记录】\n甲：晚上吃火锅\n乙： [图片]\n丙： [合并转发]'
-    assert '甲：晚上吃火锅' in last_request(calls)[0]
+    assert stored['content'] == '【合并转发的聊天记录，附上了其中前 1 张图片】\n甲：晚上吃火锅\n乙： [图片]\n丙： [合并转发]'
+    assert stored['metadata']['images'] == [PICTURE]
+    text, pictures = last_request(calls)
+    # The picture inside the forwarded chat reaches the model too (before 12-12 it was only “[图片]”).
+    assert '甲：晚上吃火锅' in text and len(pictures) == 1
 
 
 @pytest.mark.anyio
@@ -173,12 +176,39 @@ def test_inline_forward_content_needs_no_connector():
     bridge = OneBotBridge.__new__(OneBotBridge)
     bridge._socket = None
     data = {'content': [{'type': 'node', 'data': {'nickname': '甲', 'content': [{'type': 'text', 'data': {'text': '早'}}]}}]}
-    assert asyncio.run(bridge._forward_text(data)) == '【合并转发的聊天记录】\n甲：早'
+    assert asyncio.run(bridge._forward_text(data)) == ('【合并转发的聊天记录】\n甲：早', [])
 
 
 def test_a_long_forward_is_cut_with_a_count():
     bridge = OneBotBridge.__new__(OneBotBridge)
     bridge._socket = None
     nodes = [{'sender': {'nickname': f'人{i}'}, 'message': '第%d句' % i} for i in range(40)]
-    text = asyncio.run(bridge._forward_text({'content': nodes}))
-    assert text.count('\n') == 31 and text.endswith('……后面还有 10 条')
+    text, pictures = asyncio.run(bridge._forward_text({'content': nodes}))
+    assert text.count('\n') == 31 and text.endswith('……后面还有 10 条') and pictures == []
+
+
+def test_forwarded_pictures_share_the_three_picture_room():
+    bridge = OneBotBridge.__new__(OneBotBridge)
+    bridge._socket = None
+    nodes = [{'sender': {'nickname': '甲'}, 'message': [{'type': 'image', 'data': {'url': f'https://gchat.qpic.cn/{i}.png'}}]}
+             for i in range(5)]
+    text, pictures = asyncio.run(bridge._forward_text({'content': nodes}, room=2))
+    assert pictures == ['https://gchat.qpic.cn/0.png', 'https://gchat.qpic.cn/1.png']
+    assert text.startswith('【合并转发的聊天记录，附上了其中前 2 张图片】') and text.count('[图片]') == 5
+    assert asyncio.run(bridge._forward_text({'content': nodes}, room=0))[1] == []
+
+
+@pytest.mark.anyio
+async def test_a_message_with_its_own_picture_and_a_forward_brings_three_at_most(runtime):
+    store, chat, bridge, calls = runtime
+    nodes = [{'sender': {'nickname': '甲'}, 'message': [{'type': 'image', 'data': {'url': f'https://gchat.qpic.cn/{i}.png'}}]}
+             for i in range(4)]
+    bridge._socket = Connector(bridge, {'get_forward_msg': {'messages': nodes}})
+    try:
+        await bridge.handle_event(event(61, [{'type': 'at', 'data': {'qq': '999'}}, {'type': 'image', 'data': {'url': PICTURE}},
+                                             {'type': 'forward', 'data': {'id': 'fw-3'}}]))
+    finally:
+        await finish(chat, bridge)
+    stored = next(m for m in store.list_messages(SCOPE) if m['role'] == 'user')
+    assert stored['metadata']['images'] == [PICTURE, 'https://gchat.qpic.cn/0.png', 'https://gchat.qpic.cn/1.png']
+    assert len(last_request(calls)[1]) == 3
