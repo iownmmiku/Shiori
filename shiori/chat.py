@@ -203,6 +203,17 @@ def safe_json(text):
     return json.loads(text)
 
 
+def extraction_json(text):
+    """The memory model's candidate array. Words it adds after the array are ignored (12-12: 11 of
+    380 extractions were thrown away for "Extra data"); a second JSON value still fails the batch,
+    since which of the two it meant is unknown."""
+    text = re.sub(r'^```(?:json)?\s*|\s*```$', '', text.strip())
+    value, end = json.JSONDecoder().raw_decode(text)
+    if text[end:].strip()[:1] in ('[', '{'):
+        raise ValueError('记忆整理模型返回了多段 JSON，进度保留')
+    return value
+
+
 def validate_images(images, *, allow_onebot_refs=False):
     if not isinstance(images, list) or len(images) > 3:
         raise ValueError('每次最多发送 3 张图片')
@@ -2332,7 +2343,7 @@ class ChatService:
                                                    {'role': 'user', 'content': json.dumps(sources, ensure_ascii=False)}],
                                                   purpose='memory_extract', scope_id=scope_id, max_tokens=MEMORY_EXTRACT_MAX_TOKENS,
                                                   before_send=extraction_current)
-            candidates = safe_json(result['content'])
+            candidates = extraction_json(result['content'])
             stats['stage'] = 'validate'
             if not isinstance(candidates, list):
                 raise ValueError('记忆整理模型没有返回候选数组，未写入记忆')

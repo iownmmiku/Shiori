@@ -29,7 +29,8 @@ class Model:
         assert kwargs['purpose'] == 'memory_extract' and kwargs['before_send']()
         self.calls += 1
         records = json.loads(messages[-1]['content'])
-        return {'content': json.dumps(self.answer(records)), 'usage': {}}
+        answer = self.answer(records)
+        return {'content': answer if isinstance(answer, str) else json.dumps(answer), 'usage': {}}
 
 
 @pytest.fixture
@@ -88,6 +89,26 @@ async def test_invalid_nonempty_batch_retains_all_sources_and_backoff(runtime, c
     with env.store._lock:
         claims = env.store._conn.execute("SELECT COUNT(*) FROM events WHERE kind='memory_extract_attempt'").fetchone()[0]
     assert claims == 1, 'Already-dispatched attempts stay spent'
+
+
+@pytest.mark.anyio
+async def test_words_after_the_candidate_array_are_ignored(runtime):
+    env = runtime
+    env.model.answer = lambda records: json.dumps([candidate(records)], ensure_ascii=False) + '\n\n以上是本轮整理结果。'
+    result = await env.chat._extract('web:default', 'owner')
+    assert not result.get('skipped')
+    assert [m['content'] for m in env.store.list_memories('web:default')] == ['用户喜欢蓝莓']
+    assert MemoryLifecycle(env.chat).pending('web:default', 'owner') == []
+
+
+@pytest.mark.anyio
+async def test_a_second_json_value_still_keeps_every_source(runtime):
+    # Which of the two arrays the model meant is unknown, so neither is used.
+    env = runtime
+    env.model.answer = lambda records: '[]\n\n' + json.dumps([candidate(records)], ensure_ascii=False)
+    result = await env.chat._extract('web:default', 'owner')
+    assert result['skipped'] is True and env.store.list_memories('web:default') == []
+    assert [row['id'] for row in MemoryLifecycle(env.chat).pending('web:default', 'owner')] == [row['id'] for row in env.records]
 
 
 @pytest.mark.anyio
