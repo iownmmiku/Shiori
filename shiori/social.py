@@ -12,7 +12,8 @@ from uuid import uuid4
 
 from .settings import resolve_model, resolved_identity, resolved_debounce
 from .output import OutputLimitError, output_config, part_gap_seconds, split_output
-from .provider import (ProviderTimeoutError, ProviderConnectionError, ProviderRateLimitError, ProviderStreamError,
+from .db import REJECTED_EVENT
+from .provider import (ProviderError, ProviderTimeoutError, ProviderConnectionError, ProviderRateLimitError, ProviderStreamError,
                        ProviderOutputBudgetError, ProviderContentFilterError, is_budget_exceeded,
                        model_request_trace, mark_model_stage, model_trace_snapshot)
 from .timezones import local_now, current_time_context, message_anchor, message_time_context
@@ -228,12 +229,58 @@ def _snapshot_current(store, scope_id, records):
                     for key, record in originals.items()))
 
 
+WITHDRAW_LOOKBACK = 40  # recent messages searched for the same people's unanswered lines
+WITHDRAW_MAX = 20
+
+
+def rejected_request(exc):
+    """'content_filter' or 'rejected' when the model service refused this request itself, else ''."""
+    if isinstance(exc, ProviderContentFilterError):
+        return 'content_filter'
+    status = getattr(exc, 'status_code', None)
+    if (isinstance(exc, ProviderError) and type(status) is int and status in (400, 422)
+            and not isinstance(exc, (ProviderOutputBudgetError, ProviderStreamError, ProviderRateLimitError))):
+        return 'rejected'
+    return ''
+
+
+def withdraw_rejected(store, scope_id, entries, exc):
+    """Keep a refused request out of later prompts. Returns the withdrawn message ids.
+
+    Otherwise every later reply in the chat carries it and is refused too: on 12-11 one private
+    chat failed for 12 hours, a plain "栗子" included. The same people's earlier lines since her
+    last reply go too (at most WITHDRAW_MAX), since one of them may be what was refused. They join
+    the chat's blocked sources, so history, the Planner and memory extraction all skip them.
+    """
+    reason = rejected_request(exc)
+    messages = [entry['message'] for entry in entries
+                if isinstance(entry, dict) and isinstance(entry.get('message'), dict) and entry['message'].get('id')]
+    if not reason or not messages:
+        return []
+    current = [message['id'] for message in messages]
+    people = {str(message.get('user_id')) for message in messages}
+    earlier = []
+    for message in reversed(store.list_messages(scope_id, limit=WITHDRAW_LOOKBACK)):
+        if message.get('role') == 'assistant' and not (message.get('metadata') or {}).get('failure_feedback'):
+            break
+        if (message.get('role') == 'user' and str(message.get('user_id')) in people
+                and message['id'] not in current and len(earlier) < WITHDRAW_MAX):
+            earlier.append(message['id'])
+    withdrawn = list(dict.fromkeys([*reversed(earlier), *current]))
+    store.add_event(REJECTED_EVENT, '模型服务拒绝了这次请求，这几条消息之后不再带进对话', scope_id=scope_id,
+                    source_ids=withdrawn, reason=reason, status=getattr(exc, 'status_code', None), earlier=len(earlier))
+    return withdrawn
+
+
 def _failure_feedback(exc, *, planner=False):
     # Never relay provider URLs, credentials, remote response bodies or tracebacks.
     if isinstance(exc, OutputLimitError):
         return '这次内容里有超过发送长度上限的完整链接或代码，原文已保留在本地对话记录。'
     if isinstance(exc, ProviderContentFilterError):
-        return '模型服务对这次请求触发了内容过滤，未返回可用回复。'
+        return ('模型服务对这次请求触发了内容过滤，未返回可用回复。' if planner
+                else '模型服务对这次请求触发了内容过滤，没有回复；这几条消息之后不会再带进对话。')
+    if not planner and rejected_request(exc) == 'rejected':
+        return '模型服务拒绝了这次请求，没有回复；这几条消息之后不会再带进对话。如果一直这样，请查看运行日志。'
     if isinstance(exc, PlanValidationError):
         return '回复判断模型返回了无效格式，本次未生成回复；请查看运行日志中的 Planner 错误。'
     if isinstance(exc, ProviderStreamError):
@@ -887,6 +934,10 @@ class SocialEngine:
         status = getattr(exc, 'status_code', None)
         if type(status) is int:
             details['status'] = status
+        upstream = getattr(exc, 'upstream_message', '')
+        clean = getattr(self.store, 'exception_redactor', None)
+        if isinstance(upstream, str) and upstream and clean is not None:
+            details['upstream'] = clean(upstream)[:300]
         if getattr(exc, 'circuit_open', False) is True:
             details['circuit_open'] = True
         details.update(self._plan_sources(message))
@@ -2641,6 +2692,11 @@ class ConversationFlow:
                 entry = batch['entries'][-1]
                 await self._emit_failure(scope_id, user_id, _failure_feedback(exc), entry['message'],
                                          batch.get('generation'), entry['metadata'], batch.get('identity'))
+            # After the notice: the notice itself is not sent for a withdrawn message.
+            try:
+                withdraw_rejected(self.store, scope_id, batch.get('entries') or [], exc)
+            except Exception as withdraw_error:
+                self.store.add_exception('social_error', '被拒绝的消息未能移出对话', withdraw_error, scope_id=scope_id)
         finally:
             self._drop_jobs(batch)
             timing = {'flow_ms': round((time.monotonic() - started) * 1000, 1),

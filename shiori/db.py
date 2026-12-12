@@ -70,6 +70,8 @@ MEMORY_STATUSES = {"active", "pending", "rejected", "archived", "superseded", "d
 JARGON_STATUSES = {"pending", "approved", "rejected", "disabled", "deleted"}
 TASK_STATUSES = {"pending", "running", "completed", "cancelled", "failed"}
 BLOCKED_SOURCE_CACHE_SCOPES = 128
+# Event naming messages a model service refused; they join the blocked sources of their chat.
+REJECTED_EVENT = 'reply_rejected'
 SECRET_FIELDS = {
     "api_key", "access_token", "password", "secret", "authorization",
     "client_secret", "refresh_token", "auth_token", "bootstrap_token",
@@ -348,6 +350,13 @@ class Store:
                     AFTER {operation} ON main.{table} BEGIN
                     UPDATE blocked_source_revisions SET revision=revision+1 WHERE {scope};
                     END""")
+        # Messages withdrawn after a model service refused them (see social.withdraw_rejected).
+        self._conn.execute('DROP TRIGGER IF EXISTS temp.blocked_source_rejected_insert')
+        self._conn.execute(f"""CREATE TEMP TRIGGER blocked_source_rejected_insert
+            AFTER INSERT ON main.events WHEN NEW.kind='{REJECTED_EVENT}' BEGIN
+            UPDATE blocked_source_revisions SET revision=revision+1
+            WHERE scope_id=json_extract(NEW.data,'$.details.scope_id');
+            END""")
         self._conn.commit()
 
     def _seed(self) -> None:
@@ -1002,11 +1011,14 @@ class Store:
             return self._query_blocked_memory_sources(scope_id)
 
     def _query_blocked_memory_sources(self, scope_id: str) -> set[str]:
-        rows = self._conn.execute("""SELECT j.value FROM memories m,
+        rows = self._conn.execute(f"""SELECT j.value FROM memories m,
             json_each(m.data,'$.blocked_source_ids') j WHERE m.scope_id=? AND j.type='text'
             UNION SELECT j.value FROM jargon m,
-            json_each(m.data,'$.blocked_source_ids') j WHERE m.scope_id=? AND j.type='text'""",
-            (scope_id, scope_id)).fetchall()
+            json_each(m.data,'$.blocked_source_ids') j WHERE m.scope_id=? AND j.type='text'
+            UNION SELECT j.value FROM events e,
+            json_each(e.data,'$.details.source_ids') j WHERE e.kind='{REJECTED_EVENT}'
+            AND json_extract(e.data,'$.details.scope_id')=? AND j.type='text'""",
+            (scope_id, scope_id, scope_id)).fetchall()
         return {row[0] for row in rows}
 
     def memory_property_records(self, scope_id, property_name, status=None, *, include_shared=False):
@@ -2141,6 +2153,13 @@ class Store:
             trace = clean(''.join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
         details.update(error=type(exc).__name__, error_id=error_id,
                        error_message=clean(str(exc))[:1000], traceback=trace[-18000:])
+        # Why a model service refused (its own short reason), kept only in the local log.
+        upstream = getattr(exc, 'upstream_message', '')
+        if isinstance(upstream, str) and upstream:
+            details['upstream'] = clean(upstream)[:300]
+        status = getattr(exc, 'status_code', None)
+        if type(status) is int and 'status' not in details:
+            details['status'] = status
         logging.getLogger('shiori.runtime').error('%s [%s]\n%s', message, error_id, trace[-18000:])
         return self.add_event(kind, message, **details)
 

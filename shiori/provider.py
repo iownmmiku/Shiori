@@ -44,6 +44,46 @@ class ProviderContentFilterError(ProviderError):
         self.usage = usage
 
 
+FIRST_TOKEN_DEFAULT_SECONDS = 90
+
+
+# Words a relay or model service uses when it blocks a request for its content (12-11: the relay
+# answered such requests with a bare 400, and the reason was thrown away).
+CONTENT_REFUSAL_WORDS = ('content_filter', 'content filter', 'content policy', 'content_policy', 'safety',
+                         'prohibited_content', 'prohibited content', 'blocklist', 'block_reason', 'blockreason',
+                         'moderation', 'sensitive', 'harm_category', 'responsible_ai',
+                         '违规', '违禁', '敏感', '内容审核', '内容安全', '不当内容', '审核未通过')
+_SECRET_TEXT = re.compile(r'sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+|(?:api[_-]?key|token|key)=\S+', re.IGNORECASE)
+
+
+def upstream_detail(response) -> str:
+    """One short line on why an error response was refused, for local logs only (never sent to chats)."""
+    try:
+        text = response.text[:8000]
+    except Exception:
+        return ''
+    reason = ''
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        error = data.get('error', data)
+        if isinstance(error, dict):
+            reason = ' '.join(str(error[key]) for key in ('status', 'code', 'type', 'message')
+                              if error.get(key) not in (None, ''))
+        elif isinstance(error, str):
+            reason = error
+        reason = reason or str(data.get('message') or data.get('detail') or '')
+    reason = ' '.join(str(reason or text).split())
+    return _SECRET_TEXT.sub('[已隐藏]', reason)[:300]
+
+
+def content_refusal(detail: str) -> bool:
+    low = (detail or '').casefold()
+    return any(word in low for word in CONTENT_REFUSAL_WORDS)
+
+
 class ProviderOutputBudgetError(ProviderError):
     """The transport finished but the model exhausted its generation allowance."""
     def __init__(self, message='模型输出额度已用完，思考未结束或正文被截断；请增加输出额度或选择适合此任务的模型', *, usage=None, retryable=False):
@@ -894,6 +934,12 @@ class Provider:
         # an unknown result. Initial text generation can opt into extra cost.
         uncertain_fallback = bool(cfg.get('timeout_fallback', False)) and purpose in ('chat', 'planner', 'summary') and not any(
             message.get('role') == 'tool' or message.get('tool_calls') for message in messages)
+        first_token_seconds = cfg.get('first_token_timeout_seconds', 90)
+        if cfg.get('timeout_fallback') and not uncertain_fallback:
+            # A short first-token wait on an entry that moves to the backup model is meant for live
+            # replies. A task that cannot move (image captions on the same entry, tool continuations,
+            # background work) keeps the usual wait instead of failing early.
+            first_token_seconds = max(first_token_seconds, FIRST_TOKEN_DEFAULT_SECONDS)
         try:
             async with httpx.AsyncClient(timeout=timeout, follow_redirects=False,
                     event_hooks={'response': [preserve_completed_body]}) as client:
@@ -907,7 +953,7 @@ class Provider:
                         mark_model_stage('dispatch', request_id=self._reservations.get(reservation, {}).get('request_id'))
                         if payload.get('stream'):
                             response, ttft_ms = await receive_chat(client, url, payload, headers,
-                                first_token_seconds=cfg.get('first_token_timeout_seconds', 90), check=lambda: self._check_send(before_send),
+                                first_token_seconds=first_token_seconds, check=lambda: self._check_send(before_send),
                                 on_event=preview if purpose == 'chat' and preview_active() else None)
                         else:
                             response = await client.post(url, json=payload, headers=headers)
@@ -941,7 +987,11 @@ class Provider:
                             raise ProviderOutputBudgetError(retryable=side_effect_free and purpose in (
                                 'chat', 'planner', 'summary', 'memory_extract', 'jargon_learning', 'expression_learning',
                                 'sticker_select')) from exc
-                        error = ProviderError(str(exc), retryable=side_effect_free and not exc.produced)
+                        if content_refusal(f'{exc.status} {exc.detail}'):
+                            error = ProviderContentFilterError()
+                            error.upstream_message = f'{exc.status} {exc.detail}'.strip()
+                        else:
+                            error = ProviderError(str(exc), retryable=side_effect_free and not exc.produced)
                         if exc.code:
                             error.status_code = exc.code
                         raise error from exc
@@ -981,7 +1031,10 @@ class Provider:
                             payload.pop('stream_options', None)
                             self.store.add_event('model', '模型不支持流式参数，本次改用普通响应')
                             continue
-                    if response.status_code == 400 and payload.get('tools'):
+                    if (response.status_code == 400 and payload.get('tools')
+                            and not content_refusal(upstream_detail(response))):
+                        # A request blocked for its content is not about tools: sending it again
+                        # without them only repeats the refusal.
                         payload.pop('tools', None)
                         payload.pop('tool_choice', None)
                         _, payload['max_tokens'] = await self._reserve(cfg, scope_id, purpose,
@@ -992,13 +1045,16 @@ class Provider:
             if response is None:
                 raise ProviderError('模型服务未返回响应')
             if response.status_code >= 300:
+                detail = upstream_detail(response)
                 if response.status_code == 429:
                     failure = ProviderRateLimitError('模型服务返回429：服务限流或额度受限，请检查服务商用量或稍后重试。', retryable=True)
-                    failure.status_code = 429
-                    raise failure
-                reason = {401: '密钥无效或未授权', 403: '无访问权限', 404: '地址或模型不存在', 429: '服务限流或额度不足'}.get(response.status_code, '服务请求失败')
-                failure = ProviderError(f'模型服务返回 {response.status_code}：{reason}。', retryable=response.status_code == 429 or 500 <= response.status_code <= 599)
+                elif response.status_code in (400, 403, 422) and content_refusal(detail):
+                    failure = ProviderContentFilterError()
+                else:
+                    reason = {401: '密钥无效或未授权', 403: '无访问权限', 404: '地址或模型不存在'}.get(response.status_code, '服务请求失败')
+                    failure = ProviderError(f'模型服务返回 {response.status_code}：{reason}。', retryable=500 <= response.status_code <= 599)
                 failure.status_code = response.status_code
+                failure.upstream_message = detail
                 raise failure
             try:
                 data = response.json()

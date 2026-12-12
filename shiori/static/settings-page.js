@@ -2,7 +2,7 @@
 
 // Page functions use the shared authenticated shell; no page executes at load.
 function modelTransportFields(model = {}) {
-  return `<details class="details"><summary>流式接收与故障恢复</summary>${select("stream_mode","模型响应方式",[["auto","自动（优先流式，兼容普通响应）"],["on","流式"],["off","普通JSON"]],model.stream_mode || "auto")}${field("first_token_timeout_seconds","首次有效内容等待（秒）",model.first_token_timeout_seconds ?? 90,"number","心跳和空事件不算有效内容。","min=\"5\" max=\"600\"")}${field("total_timeout_seconds","整轮模型等待上限（秒）",model.total_timeout_seconds ?? 300,"number","包含排队与备用模型尝试；不会无限等待。","min=\"5\" max=\"1800\"")}${toggle("timeout_fallback","响应超时或断流后尝试备用模型","默认关闭。原请求可能仍被收费；开启允许额外消费。已执行工具的续答及电脑任务不会自动重放。",!!model.timeout_fallback)}</details>`;
+  return `<details class="details"><summary>流式接收与故障恢复</summary>${select("stream_mode","模型响应方式",[["auto","自动（优先流式，兼容普通响应）"],["on","流式"],["off","普通JSON"]],model.stream_mode || "auto")}${field("first_token_timeout_seconds","首次有效内容等待（秒）",model.first_token_timeout_seconds ?? 90,"number","心跳和空事件不算有效内容。","min=\"5\" max=\"600\"")}${field("total_timeout_seconds","整轮模型等待上限（秒）",model.total_timeout_seconds ?? 300,"number","包含排队与备用模型尝试；不会无限等待。","min=\"5\" max=\"1800\"")}${toggle("timeout_fallback","响应超时或断流后尝试备用模型","默认关闭。原请求可能仍被收费；开启允许额外消费。已执行工具的续答及电脑任务不会自动重放。开启后，较短的首次有效内容等待只用于能换备用的初次聊天、Planner 和总结；图片描述等其他任务仍至少等 90 秒。",!!model.timeout_fallback)}</details>`;
 }
 
 // One shared advanced-parameter block, used by the default/settings model form
