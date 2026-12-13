@@ -22,6 +22,8 @@ from shiori.social import WITHDRAW_MAX, _failure_feedback, rejected_request, wit
 PRIVATE = 'qq:private:101'
 GROUP = 'qq:group:202'
 BLOCKED = {'error': {'code': 400, 'status': 'PROHIBITED_CONTENT', 'message': '请求内容存在违规，已拦截'}}
+RELAY = {'error': {'code': 'invalid_prompt', 'type': 'invalid_request_error',
+                   'message': '输入内容违反了Google内容政策，请切换抗截断模型以解决'}}
 
 
 @pytest.fixture
@@ -261,6 +263,13 @@ def test_a_short_first_token_wait_is_kept_for_tasks_that_can_move_to_the_backup(
     (400, {'error': {'status': 'SAFETY', 'message': 'stream_options'}}, True),
     (422, {'error': {'message': 'Your request was blocked by the content filter'}}, True),
     (400, BLOCKED, True),
+    (400, RELAY, True),
+    (400, {'error': {'code': 'invalid_prompt'}}, True),
+    (400, {'error': {'message': RELAY['error']['message']}}, True),
+    (400, '违反内容政策', True),
+    (400, '违反了安全政策', True),
+    (400, '违反使用政策', True),
+    (400, '请求参数违反了格式要求', False),
 ])
 def test_http_status_does_not_decide_what_leaves_history(provider, status, body, blocked):
     model, store, calls, answers = provider
@@ -288,6 +297,8 @@ def test_http_status_does_not_decide_what_leaves_history(provider, status, body,
     (400, 'Content Exists Risk', True),
     (1302, 'request 1301 failed', False),
     (422, 'Unsupported moderation parameter', False),
+    ('invalid_prompt', RELAY['error']['message'], True),
+    (400, '请求参数违反了格式要求', False),
 ])
 def test_stream_errors_use_the_same_content_verdict(provider, monkeypatch, code, detail, blocked):
     from shiori.model_stream import UpstreamStreamError

@@ -5,8 +5,10 @@ import asyncio
 import base64
 import json
 import hashlib
+import io
 import re
 import time
+import warnings
 from functools import partial
 from collections import defaultdict
 from contextvars import ContextVar
@@ -212,6 +214,33 @@ def extraction_json(text):
     if text[end:].strip()[:1] in ('[', '{'):
         raise ValueError('记忆整理模型返回了多段 JSON，进度保留')
     return value
+
+
+def _jpeg_content(parts, count):
+    """Re-encode the prepared pictures, leaving trailing extension references alone."""
+    from PIL import Image
+
+    result = list(parts)
+    encoded = False
+    for index in range(1, count + 1):
+        url = parts[index]['image_url']['url']
+        if not url.startswith('data:'):
+            continue
+        try:
+            raw = base64.b64decode(url.partition(',')[2], validate=True)
+            with warnings.catch_warnings():
+                warnings.simplefilter('error', Image.DecompressionBombWarning)
+                with Image.open(io.BytesIO(raw)) as source:
+                    picture = source.convert('RGB')
+            picture.thumbnail((1024, 1024))
+            out = io.BytesIO()
+            picture.save(out, format='JPEG', quality=85)
+        except (ValueError, OSError, SyntaxError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+            return None
+        jpeg = 'data:image/jpeg;base64,' + base64.b64encode(out.getvalue()).decode()
+        result[index] = {'type': 'image_url', 'image_url': {'url': jpeg}}
+        encoded = True
+    return result if encoded else None
 
 
 def validate_images(images, *, allow_onebot_refs=False):
@@ -495,10 +524,11 @@ class ChatService:
         current = asyncio.current_task()
         self._active.add(current)
         timing = TurnTiming()
+        image_block = {}
         result, outcome = None, 'failed'
         try:
             with timing.activate(), message_time_reference(message_anchor(reference)):
-                result = await self._respond(scope_id, user_id, text, images, metadata)
+                result = await self._respond(scope_id, user_id, text, images, metadata, image_block=image_block)
             outcome = 'interrupted' if result.get('interrupted') else 'completed'
             result['timings'] = timing.snapshot()
             if scope_id.startswith('web:'):
@@ -509,6 +539,11 @@ class ChatService:
             raise
         finally:
             self._active.discard(current)
+            if image_block:
+                try:
+                    self.store.add_event('image_blocked', '模型网关拒绝图片请求', scope_id=scope_id, **image_block)
+                except Exception:
+                    pass  # Reporting must not change delivery.
             if scope_id.startswith(('qq:', 'qqofficial:')):
                 # Telemetry cannot turn an accepted reply into an error/replay.
                 try:
@@ -588,7 +623,35 @@ class ChatService:
                         task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _respond(self, scope_id, user_id, text, images=None, metadata=None):
+    async def _complete_reply(self, messages, count, text_only, image_block, **kwargs):
+        # Keep the chosen step across context rebuilds and use its payload for tool rounds.
+        step = image_block.get('step')
+        original = messages[-1]
+        while True:
+            if step == 'reencoded':
+                content = await asyncio.to_thread(_jpeg_content, original['content'], count)
+                if content is None:
+                    step = 'dropped'
+                else:
+                    messages = [*messages[:-1], dict(original, content=content)]
+            if step == 'dropped':
+                messages = [*messages[:-1], dict(original, content=text_only)]
+            try:
+                result = await self.provider.complete(messages, **kwargs)
+            except ProviderError as exc:
+                if not count or not exc.gateway_page or step == 'dropped':
+                    if image_block:
+                        image_block['step'] = 'failed'
+                    raise
+                if not image_block:
+                    image_block.update(count=count, status=exc.status_code, step='failed')
+                step = 'dropped' if step else 'reencoded'
+                continue
+            if step:
+                image_block['step'] = step
+            return result, messages
+
+    async def _respond(self, scope_id, user_id, text, images=None, metadata=None, *, image_block):
         metadata = metadata or {}
         text = str(text).strip()
         if (not text and not images) or len(text) > 12000:
@@ -798,8 +861,6 @@ class ChatService:
                 actions, usage = list((command_result or {}).get('actions', [])), None
                 if not self._request_current(scope_id, user_id, metadata):
                     return self._interrupted()
-                required_request = tuple(messages[-2:] if metadata.get('reference_attachments') else messages[-1:])
-                current_request = messages[-1]
                 metadata = dict(metadata, _context_source_ids=sorted(manifest['message_ids']), _memory_versions=versions, _jargon_versions=jargon_versions,
                                 _knowledge_refs=manifest.get('knowledge_refs', {}), _persona_id=scope.get('persona_id', 'default'))
                 def before_send():
@@ -819,7 +880,9 @@ class ChatService:
                 tool_budget = min(240000, tool_steps * 12000) if local_turn else 18000
                 try:
                     with measure('reply_model_ms'), preview_filter(versions, user_text=text, output_options=output_config(self.settings.get(), scope)):
-                        result = await self.provider.complete(messages, tools=tools, scope_id=scope_id, before_send=before_send)
+                        result, messages = await self._complete_reply(
+                            messages, len(images), manifest.get('text_only'), image_block,
+                            tools=tools, scope_id=scope_id, before_send=before_send)
                 except ProviderError:
                     if not command_result:
                         raise
@@ -827,6 +890,8 @@ class ChatService:
                     # commands or encourage the caller to replay their effects.
                     result = {'content': '其余聊天回复暂未完成；上面的命令结果已经保存，不需要重复执行。',
                               'tool_calls': [], 'usage': None}
+                required_request = tuple(messages[-2:] if metadata.get('reference_attachments') else messages[-1:])
+                current_request = messages[-1]
                 usage = result['usage']
                 for step in range(tool_steps):
                     calls = result.get('tool_calls') or []
@@ -1672,6 +1737,12 @@ class ChatService:
                         '你看不到它们的内容；不要描述或猜测这些图片，需要时请对方重新发送。】')
         if metadata.get('_link_pages'):
             content += '\n' + link_note(metadata['_link_pages'])
+        if images and manifest is not None:
+            text_only = content
+            if metadata.get('_quoted_images') and not group_request:
+                text_only = content.replace(quote_note(metadata, attached=metadata['_quoted_images']), quote_note(metadata), 1)
+            manifest['text_only'] = (text_only + f'\n【系统说明：对方本轮发送或引用的 {len(images)} 张图片未能送达，'
+                                     '不要描述或猜测这些图片，需要时请对方重新发送。】')
         if animated:
             which = '这张图' if len(images) == 1 else '、'.join(f'第 {index} 张图' for index in animated)
             content += f'\n【系统说明：{which}是动图，按时间从左到右排了几帧。】'

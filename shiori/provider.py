@@ -28,6 +28,8 @@ from .timing import add_duration, first_token
 
 
 class ProviderError(ValueError):
+    gateway_page = False
+
     def __init__(self, message, *, retryable=False):
         super().__init__(message)
         self.retryable = retryable
@@ -50,7 +52,7 @@ FIRST_TOKEN_DEFAULT_SECONDS = 90
 # Only explicit provider codes or a statement of a block can exclude chat history.
 # Parameter names (safety_settings, moderation, etc.) are not verdicts.
 _CONTENT_CODES = frozenset({
-    'data_inspection_failed', 'datainspectionfailed',
+    'data_inspection_failed', 'datainspectionfailed', 'invalid_prompt',
     'content_filter', 'content_filtered', 'content_policy_violation', 'prohibited_content',
     'safety', 'safety_violation', 'safety_block', 'blocked_by_safety', 'sensitive_content',
     'responsibleaipolicyviolation', 'responsible_ai_policy_violation', 'moderation_blocked',
@@ -60,6 +62,7 @@ _BLOCK_MESSAGE = re.compile(
     r'(?:by|due to|for|because of) (?:the |a |our )?(?:content (?:filter|policy)|safety|moderation|sensitive content)\b'
     r'|\b(?:violates?|violated|violation of|triggered|triggering) (?:the |our |a )?(?:content (?:policy|filter)|safety policy)\b'
     r'|\b(?:content policy violation|prohibited content detected|sensitive content detected)\b'
+    r'|违反了?\s*[a-z]{0,20}\s*(?:内容|安全|使用)政策'
     r'|(?:请求|输入|提示词|消息|内容|回答|输出)(?:内容)?(?:中)?(?:存在|包含|含有|涉及|触发|命中)(?:违规|违禁|敏感|不当内容|内容过滤|安全策略)'
     r'|(?:内容|请求|输入|安全)审核(?:未通过|不通过)|未通过(?:内容|安全)审核|(?:违规|敏感|违禁)内容(?:已|被)拦截'
 )
@@ -1037,7 +1040,9 @@ class Provider:
                         raise ProviderError(str(exc)) from exc
                     if response.status_code >= 300:
                         dispatched = False
-                    if _blocked_response(response):
+                    gateway_page = bool(images and response.status_code in (403, 413) and re.match(
+                        r'^[\s\ufeff]*<(?:!doctype\s+html|html)\b', response.text, re.IGNORECASE))
+                    if not gateway_page and _blocked_response(response):
                         failure = ProviderContentFilterError()
                         failure.status_code = response.status_code
                         failure.upstream_message = upstream_detail(response)
@@ -1093,6 +1098,7 @@ class Provider:
                     failure = ProviderError(f'模型服务返回 {response.status_code}：{reason}。', retryable=500 <= response.status_code <= 599)
                 failure.status_code = response.status_code
                 failure.upstream_message = detail
+                failure.gateway_page = gateway_page
                 raise failure
             try:
                 data = response.json()

@@ -106,7 +106,7 @@ async def test_chat_failure_and_cancel_are_timed_without_concealing_error(tmp_pa
     store, config = Store(tmp_path), Config()
     chat = ChatService(store, config, Model())
     entered = asyncio.Event()
-    async def respond(*args):
+    async def respond(*args, **kwargs):
         entered.set()
         if cancel:
             await asyncio.Event().wait()
