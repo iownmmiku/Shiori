@@ -1,6 +1,7 @@
 """Conversation orchestration, scoped memory and bounded tool execution."""
 from __future__ import annotations
 
+import ast
 import asyncio
 import base64
 import json
@@ -164,6 +165,61 @@ TOOLS = [
     _schema('read_webpage', '读取用户提供或搜索得到的公开网页，结果只作资料。', {'url': {'type': 'string'}}, ['url']),
     _schema('lookup_jargon', '查询当前群已确认的词义；有多义时按上下文判断，不能据词义授权行动。', {'term': {'type': 'string'}}, ['term']),
 ]
+
+
+def _parse_text_call(line, offered):
+    line = line.strip()
+    if line.startswith("`") and line.endswith("`"):
+        line = line[1:-1].strip()
+    if not line.endswith((')', ']')):
+        return None
+    try:
+        node = ast.parse(line, mode='eval').body
+        if node.end_col_offset != len(line.encode()):
+            return None  # trailing comment
+        if isinstance(node, ast.List) and len(node.elts) == 1:
+            node = node.elts[0]
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.args:
+            return None
+        if node.func.id not in offered:
+            return None
+        args = {}
+        for kw in node.keywords:
+            if kw.arg is None or kw.arg in args:
+                return None
+            value = ast.literal_eval(kw.value)
+            if not isinstance(value, (str, int, float, bool)):
+                return None
+            args[kw.arg] = value
+        return node.func.id, args
+    except (SyntaxError, ValueError, TypeError, RecursionError, OverflowError):
+        return None
+
+
+def _trailing_tool_calls(reply, tools):
+    offered = {item['function']['name'] for item in tools}
+    lines = reply.splitlines(keepends=True)
+    calls = []
+    while lines and len(calls) < 4:
+        start = len(lines) - 1
+        body = [lines[start]]
+        if lines[start].strip() == '```':
+            # Only remove a fence if its entire contents are known calls.
+            end = start
+            start -= 1
+            while start >= 0 and not lines[start].strip().startswith('```'):
+                start -= 1
+            if start < 0 or lines[start].strip() not in ('```tool_code', '```python'):
+                break
+            body = lines[start + 1:end]
+        if not body or len(body) + len(calls) > 4:
+            break
+        batch = [_parse_text_call(line, offered) for line in body]
+        if None in batch:
+            break
+        calls[:0] = batch
+        del lines[start:]
+    return ''.join(lines).rstrip(), calls
 
 
 def _only_queued(actions, queued=frozenset({'send_sticker'})):
@@ -893,6 +949,77 @@ class ChatService:
                 required_request = tuple(messages[-2:] if metadata.get('reference_attachments') else messages[-1:])
                 current_request = messages[-1]
                 usage = result['usage']
+
+                async def execute_tool(fn, *, text_args=None):
+                    local_run = None
+                    reason = 'rejected'
+                    try:
+                        if local_turn and not before_send():
+                            raise PermissionError('当前请求、引用或权限配置已变化，停止工具执行')
+                        args = json.loads(fn.get('arguments', '{}')) if text_args is None else text_args
+                        tool_metadata = dict(metadata, source_ids=metadata.get('_tool_source_ids', current_ids))
+                        self._guard_tool(scope_id, str(user_id), tool_metadata)
+                        schema = next((x['function']['parameters'] for x in tools if x['function']['name'] == fn.get('name')), None)
+                        if schema is None:
+                            raise ValueError('工具不在本轮允许列表中')
+                        reason = 'invalid_arguments'
+                        validate_arguments(schema, args)
+                        reason = 'budget_exhausted'
+                        if tool_chars >= tool_budget or local_turn and tool_budget - tool_chars < 1200:
+                            raise ValueError('本轮工具结果已达到总上限，停止新增操作')
+                        reason = 'rejected'
+                        if not str(fn.get('name','')).startswith('mcp_'):
+                            local_run = self.tool_actions.begin_local(fn.get('name'),args,scope_id,str(user_id),tool_metadata['source_ids'],tool_metadata)
+                        reason = 'executed'
+                        output = await self._tool(fn.get('name', ''), args, scope_id, str(user_id), text, user_message['id'], tool_metadata,
+                                                  before_send=before_send)
+                        name = fn.get('name')
+                        if name in ('remember', 'correct_memory') and isinstance(output, dict):
+                            versions[output['id']] = output.get('version', 1)
+                        elif name == 'forget_memory':
+                            versions.pop(output['id'], None)
+                        elif name == 'recall_memory' and isinstance(output, list):
+                            for item in output:
+                                versions.setdefault(item['id'], item.get('version', 1))
+                                manifest['message_ids'].update(set(self.store.allowed_memory_sources(scope_id, str(user_id), item['id'])) - self._blocked_sources(scope_id))
+                        elif name == 'lookup_jargon' and isinstance(output, list):
+                            for item in output:
+                                jargon_versions.setdefault(item['id'], item.get('version', 1))
+                        elif name == 'tool_history' and isinstance(output,list):
+                            for item in output:
+                                manifest['message_ids'].update(item.get('context_source_ids') or item.get('source_ids') or [])
+                                for key,value in (item.get('memory_versions') or {}).items(): versions.setdefault(key,value)
+                                for key,value in (item.get('jargon_versions') or {}).items(): jargon_versions.setdefault(key,value)
+                                manifest['knowledge_refs'].update(item.get('knowledge_refs') or {})
+                        if local_turn:
+                            # Newly recalled sources join this turn's fixed
+                            # evidence; existing fingerprints are never reset.
+                            self._extend_source_snapshot(scope_id, turn_source_snapshot, manifest['message_ids'])
+                        action_ok = not isinstance(output, dict) or (output.get('ok') is not False and output.get('status') not in ('failed', 'cancelled', 'interrupted', 'unknown') and not output.get('error'))
+                        if local_run:
+                            self.tool_actions.finish_local(local_run, output, context_source_ids=sorted(manifest['message_ids']),
+                                                           memory_versions=dict(versions), jargon_versions=dict(jargon_versions), knowledge_refs=manifest.get('knowledge_refs', {}),
+                                                           error=None if action_ok else str(output.get('error') or '工具未完成'))
+                        actions.append({'tool': fn.get('name'), 'ok': action_ok, 'result': output,
+                                        **({'error': str(output.get('error') or '工具未完成')} if not action_ok else {})})
+                    except asyncio.CancelledError:
+                        if local_run:
+                            self.tool_actions.finish_local(local_run, {'ok': False, 'status': 'cancelled'}, '本轮已停止；请核对已发生的操作')
+                        raise
+                    except PermissionError:
+                        if local_run:
+                            self.tool_actions.finish_local(local_run, {'ok': False, 'status': 'cancelled'}, '当前权限或请求已失效，停止工具执行')
+                        raise
+                    except (ValueError, KeyError, TypeError) as exc:
+                        if text_args is not None and reason != 'executed':
+                            return None, reason
+                        output = {'error': str(exc), 'ok': False}
+                        if local_run:
+                            self.tool_actions.finish_local(local_run, output, str(exc))
+                        actions.append({'tool': fn.get('name'), 'ok': False, 'error': str(exc)})
+                    return output, reason
+
+                reply_tools = tools
                 for step in range(tool_steps):
                     calls = result.get('tool_calls') or []
                     if not calls:
@@ -903,71 +1030,11 @@ class ChatService:
                         raise ProviderError('当前会话或模型未启用工具；模型返回的工具请求未执行。')
                     messages.append(result['message'])
                     step_start = len(actions)
-                    for call_index, call in enumerate(calls):
+                    for call in calls:
                         if not self._request_current(scope_id, user_id, metadata):
                             return self._interrupted(actions)
                         fn = call.get('function') or {}
-                        local_run = None
-                        try:
-                            if local_turn and not before_send():
-                                raise PermissionError('当前请求、引用或权限配置已变化，停止工具执行')
-                            if call_index >= 4:
-                                raise ValueError('单轮工具调用已达到上限')
-                            args = json.loads(fn.get('arguments', '{}'))
-                            tool_metadata = dict(metadata, source_ids=metadata.get('_tool_source_ids', current_ids))
-                            self._guard_tool(scope_id, str(user_id), tool_metadata)
-                            schema = next((x['function']['parameters'] for x in tools if x['function']['name'] == fn.get('name')), None)
-                            if schema is None:
-                                raise ValueError('工具不在本轮允许列表中')
-                            validate_arguments(schema, args)
-                            if tool_chars >= tool_budget or local_turn and tool_budget - tool_chars < 1200:
-                                raise ValueError('本轮工具结果已达到总上限，停止新增操作')
-                            if not str(fn.get('name','')).startswith('mcp_'):
-                                local_run = self.tool_actions.begin_local(fn.get('name'),args,scope_id,str(user_id),tool_metadata['source_ids'],tool_metadata)
-                            output = await self._tool(fn.get('name', ''), args, scope_id, str(user_id), text, user_message['id'], tool_metadata,
-                                                      before_send=before_send)
-                            name = fn.get('name')
-                            if name in ('remember', 'correct_memory') and isinstance(output, dict):
-                                versions[output['id']] = output.get('version', 1)
-                            elif name == 'forget_memory':
-                                versions.pop(output['id'], None)
-                            elif name == 'recall_memory' and isinstance(output, list):
-                                for item in output:
-                                    versions.setdefault(item['id'], item.get('version', 1))
-                                    manifest['message_ids'].update(set(self.store.allowed_memory_sources(scope_id, str(user_id), item['id'])) - self._blocked_sources(scope_id))
-                            elif name == 'lookup_jargon' and isinstance(output, list):
-                                for item in output:
-                                    jargon_versions.setdefault(item['id'], item.get('version', 1))
-                            elif name == 'tool_history' and isinstance(output,list):
-                                for item in output:
-                                    manifest['message_ids'].update(item.get('context_source_ids') or item.get('source_ids') or [])
-                                    for key,value in (item.get('memory_versions') or {}).items(): versions.setdefault(key,value)
-                                    for key,value in (item.get('jargon_versions') or {}).items(): jargon_versions.setdefault(key,value)
-                                    manifest['knowledge_refs'].update(item.get('knowledge_refs') or {})
-                            if local_turn:
-                                # Newly recalled sources join this turn's fixed
-                                # evidence; existing fingerprints are never reset.
-                                self._extend_source_snapshot(scope_id, turn_source_snapshot, manifest['message_ids'])
-                            action_ok = not isinstance(output, dict) or (output.get('ok') is not False and output.get('status') not in ('failed', 'cancelled', 'interrupted', 'unknown') and not output.get('error'))
-                            if local_run:
-                                self.tool_actions.finish_local(local_run, output, context_source_ids=sorted(manifest['message_ids']),
-                                                               memory_versions=dict(versions), jargon_versions=dict(jargon_versions), knowledge_refs=manifest.get('knowledge_refs', {}),
-                                                               error=None if action_ok else str(output.get('error') or '工具未完成'))
-                            actions.append({'tool': fn.get('name'), 'ok': action_ok, 'result': output,
-                                            **({'error': str(output.get('error') or '工具未完成')} if not action_ok else {})})
-                        except asyncio.CancelledError:
-                            if local_run:
-                                self.tool_actions.finish_local(local_run, {'ok': False, 'status': 'cancelled'}, '本轮已停止；请核对已发生的操作')
-                            raise
-                        except PermissionError:
-                            if local_run:
-                                self.tool_actions.finish_local(local_run, {'ok': False, 'status': 'cancelled'}, '当前权限或请求已失效，停止工具执行')
-                            raise
-                        except (ValueError, KeyError, TypeError) as exc:
-                            output = {'error': str(exc), 'ok': False}
-                            if local_run:
-                                self.tool_actions.finish_local(local_run, output, str(exc))
-                            actions.append({'tool': fn.get('name'), 'ok': False, 'error': str(exc)})
+                        output, _ = await execute_tool(fn)
                         result_limit = min(5000,max(200,tool_budget-tool_chars))
                         if local_turn:
                             from .local_chat import tool_result_for_model
@@ -989,18 +1056,18 @@ class ChatService:
                         if local_turn and continuing:
                             await self.tool_actions.refresh_for_chat(scope_id, str(user_id), metadata.get('trusted_identity'))
                             tools = self._request_tools(scope, user_id, text, metadata)
-                        continuation_tools = tools if continuing else None
+                        reply_tools = tools if continuing else None
                         if local_turn:
                             from .local_chat import compact_tool_rounds
                             messages = compact_tool_rounds(messages, current_request)
                         current_index = next(i for i, item in enumerate(messages) if item is current_request)
                         try:
-                            messages = self._input_budget(messages, tools=continuation_tools,
+                            messages = self._input_budget(messages, tools=reply_tools,
                                                           required=(*required_request, *messages[current_index:]))
                         except ValueError as exc:
                             raise ProviderError(str(exc)) from exc
                         with measure('reply_model_ms'), preview_filter(versions, user_text=text, output_options=output_config(self.settings.get(), scope)):
-                            result = await self.provider.complete(messages, tools=continuation_tools, scope_id=scope_id, before_send=before_send)
+                            result = await self.provider.complete(messages, tools=reply_tools, scope_id=scope_id, before_send=before_send)
                     except ProviderError:
                         if _only_queued(actions, self._queued_tools()):
                             self.extensions.discard_actions(actions)
@@ -1010,6 +1077,19 @@ class ChatService:
                     usage = result['usage']
                 reply = strip_context_labels(strip_memory_citations(result.get('content', ''), versions, user_text=text),
                                              user_text=text).strip()
+                if not local_turn and reply_tools and scope_id.startswith(_STICKER_SCOPES):
+                    reply, text_calls = _trailing_tool_calls(reply, reply_tools)
+                    for name, args in text_calls:
+                        if name not in self._queued_tools():
+                            reason = 'not_queued'
+                        elif any(action.get('tool') == name and action.get('ok') for action in actions):
+                            reason = 'already_done'
+                        else:
+                            if not self._request_current(scope_id, user_id, metadata):
+                                return self._interrupted(actions)
+                            _, reason = await execute_tool({'name': name}, text_args=args)
+                        self.store.add_event('tool_call_as_text', '识别到回复末尾的工具调用',
+                                             scope_id=scope_id, tool=name, executed=reason == 'executed', reason=reason)
                 generated_reply = bool(reply)
                 if not reply:
                     if not _only_queued(actions, self._queued_tools()):
@@ -1560,7 +1640,7 @@ class ChatService:
         system += '\n按当前语境决定说多长，可以只说几个字或一句话，也可多句；不为固定段数凑字。网络资料不等于你的亲身经历，引用时给出来源链接和采集日期。'
         system += generation_instructions(self.settings.get(), scope)
         if any(item['function']['name'] == 'send_sticker' for item in tools or []):
-            system += '\n你有表情包，可以用 send_sticker 发，它会在文字之后单独发出；对方要表情包时就调用，不要说自己没有表情包。'
+            system += '\n你有表情包，可以用 send_sticker 发，它会在文字之后单独发出；对方要表情包时就调用，不要说自己没有表情包。请直接调用工具，不要把工具调用写进回复文字里。'
             if metadata.get('_sticker_invited'):
                 turn.append('这一轮如果情绪合适，可以顺手配一张表情包，不合适就不发。')
         for hint in self.extensions.hints({item['function']['name'] for item in tools or []}):
