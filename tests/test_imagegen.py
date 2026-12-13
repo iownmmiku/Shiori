@@ -724,6 +724,10 @@ async def test_asked_for_a_picture_the_text_goes_first_and_the_picture_follows(m
     assert segments[0]['data']['text'] == '好呀，等我一下～' and segments[1]['data']['file'].startswith('base64://')
     assert len(model.seen) == 1                                   # the text came with the call
     assert 'generate_image' in model.seen[0]['system'] and offered(model.seen[0]['tools'])
+    for text in (model.seen[0]['system'], offered(model.seen[0]['tools'])['description']):
+        assert '只有在这次回复里调用 generate_image 才会发图' in text
+        assert '不要答应等会儿发' in text and '或私下发' in text
+    assert '对方还在等' in model.seen[0]['system']
     body = json.loads(recorder.requests[-1].content)
     assert body['prompt'] == 'an orange cat on a windowsill' and body['size'] == '1536x1024'
     assert chat.imagegen.remaining('qq:303') == 2

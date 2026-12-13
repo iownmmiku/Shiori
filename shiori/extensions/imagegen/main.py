@@ -16,7 +16,11 @@ from .engine import (ASPECTS, MAX_OUTFIT, MAX_PROMPT, MAX_UPLOAD_BYTES, ImageGen
                      clean_outfit, decode_data_url)
 
 HINT = ('你会画画和拍照，可以用 generate_image 生成图片，图要几十秒才画好，会在文字之后单独发出。'
-        '对方请你画画、拍照、自拍或改图时，按你的性格和意愿决定，愿意就调用；不要只用文字描述画面假装已经发了图，'
+        '对方请你画画、拍照、自拍或改图时，按你的性格和意愿决定。'
+        '只有在这次回复里调用 generate_image 才会发图，不能稍后补发或转到私聊发。'
+        '愿意就现在调用，嘴上可以抱怨，但要真调用；不愿意就直说不发。'
+        '不要答应等会儿发、待会发、换完再发或私下发。之前答应过稍后发，对方还在等，这次就调用或明确说不发。'
+        '不要只用文字描述画面假装已经发了图，'
         '调用后也不要说图已经画好或描述成品。'
         '对方让你换衣服时，按你的意愿决定：要拍照就在 generate_image 里填 outfit；只换衣服不拍照就调用 change_outfit。')
 
@@ -44,7 +48,8 @@ def tool_schema(reference=False, wearing='', default=''):
     return {'type': 'function', 'function': {
         'name': 'generate_image',
         'description': '画一张图或拍一张照片，图要几十秒才画好，会在文字回复之后单独发出。'
-                       '对方请你画画、拍照、自拍、发照片或改图时，按你自己的意愿决定画不画；愿意才调用，对方没要求时不要主动画。',
+                       '对方请你画画、拍照、自拍、发照片或改图时，按你自己的意愿决定画不画；愿意才调用，对方没要求时不要主动画。'
+                       '只有在这次回复里调用 generate_image 才会发图，不能补发或私发，不要答应等会儿发或私下发。',
         'parameters': {'type': 'object', 'properties': properties, 'required': ['prompt'], 'additionalProperties': False}}}
 
 
