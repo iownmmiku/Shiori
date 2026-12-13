@@ -84,11 +84,16 @@ async def test_a_run_merges_archives_and_can_be_reverted(runtime):
     model.reply = [{'kind': 'fact', 'content': '小林常摸栗子的头', 'importance': 0.4, 'from': [0, 1]},
                    {'kind': 'fact', 'content': '小林与佐藤栞在交往，是男女朋友', 'importance': 0.9, 'from': [2]},
                    {'kind': 'fact', 'content': '', 'from': [3]}, {'kind': 'event', 'content': '不收', 'from': [3]}]
-    state = chat.memory_consolidation.start()
+    preview = chat.memory_consolidation.preview(PRIVATE)
+    assert preview['sample'] == TEXTS[:3] and preview['fragments'] == 5
+    state = chat.memory_consolidation.start(PRIVATE)
     assert state['status'] == 'running' and state['fragments'] == 5 and state['chunks'] == 1
     await chat.memory_consolidation._task
     state = chat.memory_consolidation.state
     assert state['status'] == 'done' and state['created'] == 2 and state['archived'] == 5
+    report = chat.memory_consolidation.preview(PRIVATE)
+    assert report['signature'] != preview['signature']
+    assert report['runs'][0]['comparisons'][0]['before'] == TEXTS[:2]
     messages, kwargs = model.calls[-1]
     assert kwargs['purpose'] == 'memory_consolidation'
     assert [m['text'] for m in json.loads(messages[1]['content'])['记忆']] == TEXTS
@@ -121,7 +126,8 @@ async def test_a_doubtful_reply_or_a_change_meanwhile_leaves_memories_alone(runt
     chat.memory_consolidation.start()
     await chat.memory_consolidation._task
     active = sorted(m['content'] for m in store.list_memories(scope_id=PRIVATE, status='active'))
-    assert active == ['小林常摸栗子的头', '小林打了个大哈欠']
+    assert active == sorted(TEXTS[:4] + ['小林打了个大哈欠', '小林去上学了'])
+    assert chat.memory_consolidation.state['created'] == 0
     # Paused: nothing starts.
     chat.settings.data['paused'] = True
     with pytest.raises(ValueError, match='暂停'):

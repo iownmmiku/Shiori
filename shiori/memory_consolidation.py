@@ -87,6 +87,45 @@ class MemoryConsolidation:
         return sorted(((key, [item for *_, item in sorted(entries, key=lambda e: e[:2])])
                        for key, entries in found.items() if len(entries) >= MIN_GROUP), key=lambda pair: -len(pair[1]))
 
+    @staticmethod
+    def signature(groups):
+        import hashlib
+        versions = [[key, [(item['id'], item['version']) for item in items]] for key, items in groups]
+        return hashlib.sha256(json.dumps(versions).encode()).hexdigest()
+
+    def preview(self, scope_id):
+        """Read only the selected scope. Never offer scope-wide undo for a multi-scope run."""
+        groups = self.groups(scope_id)
+        sample = [item['content'][:240] for _, items in groups[:5] for item in items[:3]]
+        with self.store._lock:
+            rows = self.store._conn.execute("""
+                SELECT json_extract(data,'$.details.run_id') FROM events
+                WHERE kind='memory_consolidation_run' AND json_extract(data,'$.details.scope_id')=?
+                  AND json_extract(data,'$.details.created')>0 ORDER BY rowid DESC LIMIT 5
+                """, (scope_id,)).fetchall()
+            runs = []
+            for (run_id,) in rows:
+                records = self.store._conn.execute("""
+                    SELECT data FROM memories WHERE scope_id=? AND json_extract(data,'$.consolidation_id')=?
+                    AND status='active' AND json_type(data,'$.consolidated_from')='array' LIMIT 10
+                    """, (scope_id, run_id)).fetchall()
+                comparisons = []
+                for (raw,) in records:
+                    result = json.loads(raw)
+                    before = []
+                    for source in result['consolidated_from'][:8]:
+                        row = self.store._conn.execute("""SELECT data FROM memories
+                            WHERE id=? AND scope_id=? AND status='archived'""", (source, scope_id)).fetchone()
+                        if row:
+                            before.append(json.loads(row[0])['content'][:240])
+                    comparisons.append({'before': before, 'after': result['content'][:500],
+                                        'sources': len(result['consolidated_from'])})
+                if comparisons:
+                    runs.append({'run_id': run_id, 'comparisons': comparisons})
+        return {'groups': len(groups), 'fragments': sum(len(items) for _, items in groups),
+                'sample': sample, 'signature': self.signature(groups), 'runs': runs,
+                'min_age': MIN_AGE_DAYS, 'min_group': MIN_GROUP}
+
     def start(self, scope_id=None, groups=None):
         """Start a run in the background; `groups` is `self.groups(scope_id)` when the caller read it already."""
         if self._task and not self._task.done():
@@ -179,6 +218,9 @@ class MemoryConsolidation:
                     record = json.loads(row[0])
                     if record.get('version') == item.get('version') and record.get('status') == 'active':
                         current[item['id']] = record
+            # Even omitted fragments informed the model. Discard the entire stale answer.
+            if len(current) != len(items):
+                return 0, 0
             created = []
             for kind, content, importance, covered in merged:
                 sources = [items[n] for n in covered]
@@ -215,6 +257,8 @@ class MemoryConsolidation:
                 raise ValueError('没有找到这一轮合并')
             for (raw,) in rows:
                 record = json.loads(raw)
+                if record.get('consolidated_from') and record['status'] == 'active' and record['version'] != 1:
+                    raise ValueError('合并结果已被修改，无法自动撤销，请手动核对')
                 if record.get('consolidated_into') is not None and record.get('status') == 'archived':
                     record = {**record, 'status': 'active'}
                     record.pop('consolidated_into', None)

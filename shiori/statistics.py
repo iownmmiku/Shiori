@@ -62,12 +62,16 @@ def activity(store, params):
             "SELECT COALESCE(json_extract(data,'$.purpose'),'chat'),COUNT(*),COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),"
             # Cached input only counts where the service said how much it read from its cache.
             "COALESCE(SUM(json_extract(data,'$.cached_input_tokens')),0),"
-            "COALESCE(SUM(CASE WHEN json_extract(data,'$.cached_input_tokens') IS NOT NULL THEN input_tokens END),0)"
-            " FROM usage WHERE created_at>=? AND created_at<? GROUP BY 1 ORDER BY 3 DESC LIMIT 40", params).fetchall()
+            "COALESCE(SUM(CASE WHEN json_extract(data,'$.cached_input_tokens') IS NOT NULL THEN input_tokens END),0),"
+            "SUM(cost),SUM(CASE WHEN coalesce(json_extract(data,'$.cost_known'),cost>0)=0 THEN 1 ELSE 0 END),"
+            "SUM(coalesce(json_extract(data,'$.unconfirmed'),0)),"
+            "SUM(CASE WHEN json_extract(data,'$.warm_hit') IS 1 THEN 1 ELSE 0 END),"
+            "SUM(CASE WHEN json_extract(data,'$.warm_hit') IS 1 THEN 0 ELSE cost END)"
+            " FROM usage WHERE created_at>=? AND created_at<? GROUP BY 1 ORDER BY 3 DESC", params).fetchall()
         replies = connection.execute(
             'SELECT ' + ','.join(path % key for key in (
                 'ingress_to_complete_ms', 'flow_ms', 'planner_ms', 'chat_timings.memory_recall_ms', 'chat_timings.context_ms',
-                'chat_timings.reply_model_ms', 'text_delivery_ms'))
+                'chat_timings.reply_model_ms', 'text_delivery_ms', 'debounce_ms', 'chat_timings.first_token_ms'))
             + " FROM events WHERE kind='qq_reply_timing' AND created_at>=? AND created_at<? ORDER BY created_at DESC LIMIT 2000",
             params).fetchall()
         decisions = connection.execute(
@@ -78,7 +82,7 @@ def activity(store, params):
         unwanted = connection.execute(
             "SELECT COUNT(*) FROM events WHERE kind='planner_feedback' AND created_at>=? AND created_at<?", params).fetchone()[0]
     waits = [total - flow for total, flow, *_ in replies if isinstance(total, (int, float)) and isinstance(flow, (int, float))]
-    columns = list(zip(*replies)) if replies else [[]] * 7
+    columns = list(zip(*replies)) if replies else [[]] * 9
     outcome = {'reply': 0, 'skip': 0, 'failed': 0, 'cancelled': 0}
     screen = {'mode': 'off', 'judged': 0, 'screened': 0, 'failed': 0}
     local = {'mode': 'off', 'skipped': 0, 'would_skip': 0}
@@ -106,11 +110,14 @@ def activity(store, params):
             elif screened:
                 screen['screened'] += count
     return {'purposes': [{'purpose': str(row[0]), 'calls': int(row[1]), 'input_tokens': int(row[2]), 'output_tokens': int(row[3]),
-                          'cached_input_tokens': int(row[4]), 'cache_reported_input_tokens': int(row[5])}
+                          'cached_input_tokens': int(row[4]), 'cache_reported_input_tokens': int(row[5]),
+                          'cost': row[6], 'unpriced': row[7], 'unconfirmed': row[8],
+                          **({'hits': row[9], 'unused_cost': row[10]} if row[0] == 'embedding_warm' else {})}
                          for row in purposes],
             'replies': {'count': len(replies), 'median_ms': {
                 'total': _median(columns[0]), 'wait': _median(waits), 'planner': _median(columns[2]), 'memory': _median(columns[3]),
-                'context': _median(columns[4]), 'model': _median(columns[5]), 'delivery': _median(columns[6])}},
+                'context': _median(columns[4]), 'model': _median(columns[5]), 'delivery': _median(columns[6]),
+                'debounce': _median(columns[7]), 'first_token': _median(columns[8])}},
             'decisions': {'planner_calls': planner_calls, 'outcomes': outcome, 'prescreen': screen, 'local_filter': local,
                           'unprompted_replies': unprompted, 'unwanted_replies': int(unwanted)}}
 

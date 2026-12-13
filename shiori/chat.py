@@ -5,7 +5,6 @@ import asyncio
 import base64
 import json
 import hashlib
-import math
 import re
 import time
 from functools import partial
@@ -24,6 +23,7 @@ from .relation_summary import RelationSummaries, relation_block
 from .links import LOOKBACK_SECONDS, LinkReader, find_links, link_note, page_host, page_material, page_urls
 from .search import SearchService
 from .memory import MemoryEngine, SemanticBudget
+from .memory_recall import recall_budget_seconds
 from .memory_events import episode_prompt_text
 from .memory_quality import memory_hints, valid_until
 from .social import SocialEngine, plain_text
@@ -1064,29 +1064,7 @@ class ChatService:
                 and not self._changed(overview.get('memory_versions',{}),{},scope_id,user_id)
                 and self._reference_allowed(overview,scope_id,user_id))
 
-    @staticmethod
-    def _recall_budget_seconds(memory_cfg, text, needed_info=None):
-        """Short routine lookups, with the configured full allowance for recall."""
-        def seconds(value, fallback):
-            return float(value) if (type(value) in (int, float) and 0 < value <= 120
-                                    and math.isfinite(value)) else fallback
-
-        full = seconds(memory_cfg.get('semantic_timeout_seconds', 8), 8)
-        foreground = seconds(memory_cfg.get('foreground_semantic_timeout_seconds', 3), 3)
-        queries = [text] if isinstance(text, str) else []
-        if isinstance(needed_info, str):
-            queries.append(needed_info)
-        elif isinstance(needed_info, list):
-            queries.extend(item for item in needed_info[:3] if isinstance(item, str))
-        recall_intent = re.compile(
-            r'记得|回忆|记忆|记住|之前|以前|上次|上回|曾经|旧事|往事|那天|当时|'
-            r'昨天|昨晚|前天|前晚|昨夜|前夜|上周|上星期|上个月|去年|生日|'
-            r'我的名字|我叫什么|我叫|名字是什么|偏好|喜欢什么|住在哪|'
-            r'20\d{2}[-/年]\d{1,2}|'
-            r'\b(?:remember|recall|yesterday|last (?:night|week|month|time)|previous(?:ly)?|birthday|my name)\b', re.I)
-        if any(recall_intent.search(query[:12000]) for query in queries):
-            return full
-        return min(full, foreground)
+    _recall_budget_seconds = staticmethod(recall_budget_seconds)
 
     @timed('memory_recall_ms')
     async def _recall_context(self, scope_id, user_id, text,needed_info=None):

@@ -407,3 +407,33 @@ def test_invalid_profile_and_direct_store_values_are_rejected(tmp_path, patch):
             store.upsert_scope({'id': 'qq:private:303', **patch})
     finally:
         store.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('spacing_ms', [0, 10], ids=['same-tick', 'spaced'])
+async def test_eight_rapid_lines_dispatch_once_without_speculative_embedding(setup, monkeypatch, spacing_ms):
+    from types import SimpleNamespace
+    store, config, chat, flow, sent, _ = setup
+    config.config['debounce'].update(seconds=2, max_wait_seconds=4)
+    # Control only the flow clock. asyncio's timeouts must keep using the real clock.
+    now = time.monotonic()
+    monkeypatch.setattr('shiori.social.time', SimpleNamespace(monotonic=lambda: now))
+    warmed = []
+
+    async def warm(scope, user, text):
+        warmed.append(text)
+
+    chat.memory = SimpleNamespace(warm_query=warm)
+    try:
+        for index in range(8):
+            if index:
+                now += spacing_ms / 1000
+            await send(flow, f'消息{index}', scope='qq:private:303')
+            await asyncio.sleep(0)
+        await drain(flow)
+        assert not warmed
+        assert len(chat.calls) == len(sent) == 1
+        assert chat.calls[0][2] == '\n'.join(f'消息{i}' for i in range(8))
+        assert store.last_event('qq_reply_timing')['details']['debounce_ms'] == 7 * spacing_ms
+    finally:
+        await flow.close()

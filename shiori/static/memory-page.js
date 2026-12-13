@@ -47,7 +47,7 @@ async function renderMemoryRecords() {
   return heading("","记忆档案","发生过的事件，包括经过、结果和原始出处。",button("检索试验","go-knowledge","","search") + button("记住一件事","new-memory","primary","plus")) + range + listToolbar("搜索事件、人物或关键词",[["","全部"],["active","有效"],["pending","待确认"],["archived","归档"],["superseded","已替代"],["rejected","未接纳"]]) + `<div class="memory-kind-filters" role="group" aria-label="记忆类型筛选">${[["","所有类型"],["event","事件"],["fact","事实"],["preference","偏好"],["note","笔记"]].map(([kind,title])=>button(title,"memory-kind-filter",`small ${String(state.filters.kind||"")===kind?"primary":"ghost"}`,"",`data-kind="${kind}" aria-pressed="${String(state.filters.kind||"")===kind}"`)).join("")}</div>` + notice(candidate ? "自动提取的候选还不会用于回答。审核时可核对完整事件、原始来源与可能冲突。" : "记忆默认按会话与用户范围隔离；加入共享空间且显式允许的群可见条目可以互通。被替代、归档与未接纳的内容不参与正常召回。") + (state.records.length ? `<div class="record-grid">${state.records.map(item => memoryCard(item,candidate)).join("")}</div>` : emptyState) + pager;
 }
 
-async function renderMemory() { const [base,panel,dashboard,delivery] = await Promise.all([renderMemoryRecords(),window.ShioriFeatures.memoryToolsPanel(),window.ShioriLearning?.panel("memory"),window.ShioriLearning?.deliveryPanel()]); return base.replace('<div class="toolbar">',(dashboard||"")+(delivery||"")+panel + '<div class="toolbar">'); }
+async function renderMemory() { const [base,panel,dashboard,delivery] = await Promise.all([renderMemoryRecords(),window.ShioriFeatures.memoryToolsPanel(),window.ShioriLearning?.panel("memory"),window.ShioriLearning?.deliveryPanel()]); return base.replace('<div class="toolbar">',()=>window.ShioriReview.panel()+(dashboard||"")+(delivery||"")+panel + '<div class="toolbar">'); }
 
 async function reviewMemoryBase(item) { return window.ShioriMemoryEvents.open(item,true); }
 async function memoryDetailBase(item) { return window.ShioriMemoryEvents.open(item,false); }
@@ -202,4 +202,83 @@ window.ShioriMemoryEvents=(()=>{
   return {payload,open,handleAction,handleChange,handleSubmit,captureSave:captureModal,saveCurrent:modalCurrent,
     beginList:()=>({...snapshot(),ticket:++listSequence}),listCurrent:request=>request.ticket===listSequence&&here(request),
     cancelDialog:()=>{dialogSequence++;sourceSequence++;dialog=null;}};
+})();
+
+// Load memory text only on request. Progress polling reads only counters.
+window.ShioriReview=(()=>{
+  let openScope=null, timer;
+  const base="/api/memory/consolidation";
+  function panel(){
+    return `<section class="panel"><div class="panel-head"><h2>记忆整理中心</h2>
+      ${button("预览与检查","review-load","small")}</div>
+      <div class="panel-body"><p>仅处理当前聊天 · ${e(scopeName(state.scope))}。预览和人格一致性检查均在本地完成。</p>
+      <div id="review-body" aria-live="polite"></div></div></section>`;
+  }
+  const list=items=>`<ul>${items.map(text=>`<li class="record-text">${e(text)}</li>`).join("")}</ul>`;
+  function markup(data,audit,busy){
+    const scheduled=audit.scheduled;
+    return `<h3>可整理 ${data.fragments} 条 · ${data.groups} 组</h3>
+      <p>按用户和可见范围分组，每组至少 ${data.min_group} 条，保留最近 ${data.min_age} 天的记忆。</p>
+      ${data.fragments?`<details><summary>查看原文节选</summary>${list(data.sample)}</details>
+      <div class="section-actions">${button("合并本聊天的记忆","review-start","primary small","",`data-signature="${e(data.signature)}" data-count="${data.fragments}" ${busy?"disabled":""}`)}</div>`:""}
+      <div id="review-progress"></div>
+      ${data.runs.map(run=>`<details class="details"><summary>合并前后对比 · ${e(run.run_id)}</summary>
+        <p>展示最多 10 条结果，每条列出前 8 条来源节选。</p>
+        ${run.comparisons.map(item=>`<article class="record-card"><h4>合并前 · ${item.sources} 条来源</h4>${list(item.before)}
+          <h4>合并后</h4><p class="record-text">${e(item.after)}</p></article>`).join("")}
+        ${button("撤销整轮合并","review-revert","small","",`data-run="${e(run.run_id)}" ${busy?"disabled":""}`)}
+      </details>`).join("")}
+      <h3>人格一致性 · ${audit.count} 项待核对</h3>
+      <p>每日检查称呼、关系、语气和长期记忆中同一属性的不同说法。私聊还会检查最近 5 条回复中的禁用称呼和简短偏好，仅作提示。最多显示 20 项。</p>
+      ${scheduled?`<p>上次定时检查 · ${e(new Date(scheduled.checked_at).toLocaleString())} · ${scheduled.count} 项</p>`:""}
+      ${audit.issues.map(issue=>`<details><summary>${e(issue.label)} · ${e(issue.user)}</summary>${list(issue.examples)}</details>`).join("")}`;
+  }
+  async function load(){
+    clearTimeout(timer);
+    const root=document.getElementById("review-body"), scope=state.scope;
+    if(!root||!scope)return;
+    openScope=scope;
+    const current=()=>root.isConnected && scope===state.scope && state.authenticated!==false;
+    root.textContent="正在检查记忆…";
+    try{
+      const suffix="?scope_id="+encodeURIComponent(scope);
+      const [data,audit,status]=await Promise.all([api(base+"/preview"+suffix),api("/api/memory/consistency"+suffix),api(base+"/progress")]);
+      if(!current())return;
+      root.innerHTML=markup(data,audit,status.status==="running");
+      const progress=root.querySelector("#review-progress");
+      async function show(s){
+        if(!current()||!progress.isConnected)return;
+        if(s.scope_id===scope && s.chunks){
+          const label=({running:"合并中",done:"已完成",paused:"已暂停",stopped:"已停止"})[s.status]||"";
+          progress.innerHTML=`<progress aria-label="整理进度" value="${Number(s.done)}" max="${Number(s.chunks)}"></progress>
+            <p>${label} · ${s.done}/${s.chunks} 组 · 新增 ${s.created} 条 · 归档 ${s.archived} 条 · 跳过 ${s.skipped} 组 · 失败 ${s.errors} 组</p>`;
+        }else if(s.status==="running")progress.textContent="另一轮整理正在进行。";
+        if(s.status==="running")timer=setTimeout(async()=>{
+          if(!current()||!progress.isConnected)return;
+          try{
+            const next=await api(base+"/progress");
+            if(!current()||!progress.isConnected)return;
+            if(next.status==="running")await show(next);
+            else await renderPage();
+          }catch(error){progress.textContent=error.message;}
+        },1500);
+      }
+      await show(status);
+    }catch(error){if(current())root.textContent=error.message;}
+  }
+  function afterRender(){
+    clearTimeout(timer);
+    if(state.page==="memory"&&openScope===state.scope)load();
+    else openScope=null;
+  }
+  async function action(name,target){
+    if(name==="review-load")return load();
+    const scope=state.scope, {signature,count,run}=target.dataset;
+    if(!scope||scope!==openScope)throw new Error("请刷新预览");
+    if(name==="review-start")return confirmAction("合并这批记忆？",`将把「${scopeName(scope)}」的 ${count} 条候选内容发送给记忆模型，产生调用费用。成功合并的组将归档全部原文，包括模型未引用的内容。`,
+      ()=>api(base,{method:"POST",body:{scope_id:scope,signature}}),"开始合并");
+    if(name==="review-revert")return confirmAction("撤销这轮合并？",`将恢复「${scopeName(scope)}」这一轮的原文，并归档合并结果。已产生的模型费用不会退回。`,
+      ()=>api(base+"/revert",{method:"POST",body:{run_id:run}}),"撤销合并");
+  }
+  return {panel,action,afterRender};
 })();

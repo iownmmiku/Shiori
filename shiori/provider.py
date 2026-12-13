@@ -24,7 +24,7 @@ from .timezones import day_bounds, refresh_dispatch_time
 from .model_stream import (receive_chat, ModelStreamError, IncompleteModelStreamError, UpstreamStreamError,
                            usage_token_count, preserve_completed_body)
 from .chat_preview import emit_preview, preview_active
-from .timing import add_duration
+from .timing import add_duration, first_token
 
 
 class ProviderError(ValueError):
@@ -724,7 +724,7 @@ class Provider:
             if pending is None:
                 return  # One request settles once, including repeated cleanup.
             if record is not None:
-                self.store.record_usage(dict(record, request_id=record.get('request_id') or pending['request_id']))
+                saved = self.store.record_usage(dict(record, request_id=record.get('request_id') or pending['request_id']))
             elif uncertain and pending is not None:
                 # A read timeout/cancellation after dispatch is not proof that
                 # the provider billed nothing. Retain the reservation estimate
@@ -736,6 +736,7 @@ class Provider:
             # Keep the reservation if persistence fails: unknown consumption
             # must not silently become available budget after a database error.
             self._reservations.pop(reservation, None)
+            return saved if record is not None else None
 
     async def complete(self, messages, *, tools=None, config=None, purpose='chat', scope_id='web:default', max_tokens=None, before_send=None):
         primary = dict(config) if config is not None else self.resolve(purpose, scope_id)
@@ -1138,6 +1139,8 @@ class Provider:
                       'estimated': usage_incomplete,
                       'queue_wait_ms': _queue_wait_ms.get(),
                       'latency_ms': round((time.monotonic() - started) * 1000)}
+            if purpose == 'chat' and ttft_ms is not None:
+                first_token(ttft_ms)
             cached = cached_input_tokens(raw_usage, input_tokens)
             if cached is not None:
                 record['cached_input_tokens'] = cached
@@ -1193,7 +1196,7 @@ class Provider:
         except httpx.HTTPError as exc:
             raise ProviderError('无法读取模型列表，仍可手动填写模型名。') from exc
 
-    async def embed(self, texts, *, scope_id='web:default', before_send=None, config=None, background=False):
+    async def embed(self, texts, *, scope_id='web:default', before_send=None, config=None, background=False, warm_ticket=None):
         """Embeddings share atomic budget reservations with chat requests."""
         if not isinstance(texts, list) or not 1 <= len(texts) <= 32 or any(not isinstance(x, str) or not x.strip() or len(x) > 6000 for x in texts) or sum(map(len, texts)) > 48000:
             raise ProviderError('向量请求须为 1—32 个非空片段，每段最多 6000 字、合计最多 48000 字')
@@ -1215,7 +1218,8 @@ class Provider:
             self._check_send(guard)
             estimated = sum(max(1, len(x) // 2) for x in texts)
             price = float(cfg.get('input_price', 0))
-            reservation, _ = await self._reserve(cfg, scope_id, 'embedding', estimated, 0)
+            purpose = 'embedding_warm' if warm_ticket is not None else 'embedding'
+            reservation, _ = await self._reserve(cfg, scope_id, purpose, estimated, 0)
             headers = {'Authorization': 'Bearer ' + cfg['api_key']} if cfg.get('api_key') else {}
             started = time.monotonic()
             record, dispatched = None, False
@@ -1245,7 +1249,7 @@ class Provider:
                     tokens = self._usage_count(raw_usage.get('prompt_tokens', raw_usage.get('total_tokens')), estimated)
                 except (ValueError, KeyError, TypeError) as exc:
                     raise ProviderError('Embedding 服务未返回有效的有序向量') from exc
-                record = {'scope_id': scope_id, 'purpose': 'embedding', 'model': cfg['model'], 'provider_id': cfg.get('id', 'default'),
+                record = {'scope_id': scope_id, 'purpose': purpose, 'cost_known': bool(price), 'model': cfg['model'], 'provider_id': cfg.get('id', 'default'),
                           'input_tokens': tokens, 'output_tokens': 0, 'cost': tokens * price / 1000000,
                           'estimated': 'prompt_tokens' not in raw_usage and 'total_tokens' not in raw_usage,
                           'queue_wait_ms': _queue_wait_ms.get(),
@@ -1258,5 +1262,7 @@ class Provider:
             except httpx.HTTPError as exc:
                 raise ProviderError('Embedding 服务连接中断或超时，已保留预算估算，本次使用本地词法检索') from exc
             finally:
-                await asyncio.shield(self._settle(reservation, record, uncertain=dispatched and record is None,
+                saved = await asyncio.shield(self._settle(reservation, record, uncertain=dispatched and record is None,
                                                 termination_reason=_request_termination(sys.exception())))
+                if warm_ticket is not None and saved:
+                    warm_ticket['usage_id'] = saved['id']

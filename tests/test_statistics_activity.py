@@ -60,7 +60,7 @@ def test_reply_time_is_the_median_of_each_step(store):
     replies = activity(store, ALL_TIME)['replies']
     assert replies['count'] == 4
     assert replies['median_ms'] == {'total': 14000, 'wait': 4000, 'planner': 4, 'memory': 1400, 'context': 1000,
-                                    'model': 2600, 'delivery': 2500}
+                                    'model': 2600, 'delivery': 2500, 'debounce': None, 'first_token': None}
     empty = activity(store, ('2999-01-01T00:00:00Z', '2999-01-02T00:00:00Z'))['replies']
     assert empty['count'] == 0 and empty['median_ms']['total'] is None
 
@@ -119,3 +119,9 @@ if (!empty.includes("暂无模型用量记录") || !empty.includes("暂无 QQ �
 '''
     result = subprocess.run([node, '-e', program, str(script)], capture_output=True, text=True, encoding='utf-8', timeout=20)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_measured_debounce_and_stream_start(store):
+    store.add_event('qq_reply_timing', 'test', debounce_ms=470, chat_timings={'first_token_ms': 355})
+    median = activity(store, ALL_TIME)['replies']['median_ms']
+    assert median['debounce'] == 470 and median['first_token'] == 355

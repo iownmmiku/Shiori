@@ -90,6 +90,9 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
                                  connected=lambda: bool(onebot.status().get('connected')),
                                  note_reply=lambda *args, **kwargs: chat.social.note_reply(*args, **kwargs))
 
+    from .consistency import monitor, review
+    consistency_checks = {}
+
     @asynccontextmanager
     async def lifespan(app):
         await app.state.updates.reconcile_startup()
@@ -118,7 +121,11 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
         from .retention import EventRetention
         retention = EventRetention(store)
         starter = asyncio.create_task(start_when_ready()) if start_workers else None
+        audit = asyncio.create_task(monitor(store, settings, consistency_checks)) if start_workers else None
         yield
+        if audit:
+            audit.cancel()
+            await asyncio.gather(audit, return_exceptions=True)
         await retention.stop()
         await loop_watch.stop()
         await topic_starter.stop()
@@ -904,12 +911,31 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
         groups = await asyncio.to_thread(chat.memory_consolidation.groups, scope_id)
         return {**chat.memory_consolidation.state, 'eligible': {'people': len(groups), 'fragments': sum(len(items) for _, items in groups)}}
 
+    @app.get('/api/memory/consistency')
+    async def consistency(scope_id: str):
+        if not scope_id.strip():
+            raise ValueError('请选择会话')
+        result = await asyncio.to_thread(review, store, scope_id)
+        return {**result, 'scheduled': consistency_checks.get(scope_id)}
+
+    @app.get('/api/memory/consolidation/preview')
+    async def consolidation_preview(scope_id: str):
+        if not scope_id.strip():
+            raise ValueError('请选择会话')
+        return await asyncio.to_thread(chat.memory_consolidation.preview, scope_id)
+
+    @app.get('/api/memory/consolidation/progress')
+    async def consolidation_progress():
+        return dict(chat.memory_consolidation.state)
+
     @app.post('/api/memory/consolidation')
     async def memory_consolidation_start(payload: dict = Body(default={})):
         scope_id = payload.get('scope_id') or None
         if scope_id is not None and not isinstance(scope_id, str):
             raise ValueError('scope_id 须为文字')
         groups = await asyncio.to_thread(chat.memory_consolidation.groups, scope_id)   # reads every memory: off the loop
+        if 'signature' in payload and payload['signature'] != chat.memory_consolidation.signature(groups):
+            raise ValueError('待整理的记忆已变化，请刷新预览后再试')
         return chat.memory_consolidation.start(scope_id, groups)
 
     @app.post('/api/memory/consolidation/revert')

@@ -54,16 +54,17 @@ def validate_profiles(value):
 
 
 def resolve_scope(scope, settings):
-    config = settings.get()['bot_profiles']
     profile_id = scope.get('profile_id')
     if profile_id is None:  # Existing explicit choices stay intact until bound.
         return dict(scope, profile_name='旧会话独立设置', profile_legacy=True)
+    snapshot = getattr(settings, 'profile_settings', settings.get)()
+    config = snapshot['bot_profiles']
     profile = next((p for p in config['items'] if p['id'] == (profile_id or config['default_id'])), None)
     if profile is None: raise ValueError('会话绑定的机器人配置不存在')
     overrides = scope.get('profile_overrides', [])
     values = {k: v for k, v in profile['values'].items() if k not in overrides}
     if 'dictionary_learn' not in overrides:
-        values.setdefault('dictionary_learn',settings.get().get('language',{}).get('learning_enabled',True))
+        values.setdefault('dictionary_learn',snapshot.get('language',{}).get('learning_enabled',True))
     if ':private:' in scope['id'] or scope['id'].startswith('web:'):
         if 'always_reply' not in overrides:
             values['always_reply'] = profile['values'].get('private_always_reply', True)

@@ -39,6 +39,7 @@ class Model:
 
 @pytest.mark.anyio
 async def test_timing_context_does_not_leak_into_background_or_next_request():
+    from shiori.timing import first_token
     first = TurnTiming()
     async def background():
         assert current_trace_id() is None
@@ -46,6 +47,9 @@ async def test_timing_context_does_not_leak_into_background_or_next_request():
     with first.activate():
         assert current_trace_id() == first.id
         add_duration('foreground', .01)
+        first_token(125)
+        first_token(999)
+        assert first.snapshot()['first_token_ms'] == 125
         add_duration('invalid', float('inf'))
         await asyncio.create_task(background())
         with measure('failed_step'):

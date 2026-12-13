@@ -10,6 +10,7 @@ from collections import defaultdict, deque
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from .memory_recall import warm_wait
 from .settings import resolve_model, resolved_identity, resolved_debounce
 from .output import OutputLimitError, output_config, part_gap_seconds, split_output
 from .db import REJECTED_EVENT
@@ -1822,6 +1823,7 @@ class ConversationFlow:
         self._planner_locks = defaultdict(asyncio.Lock)
         self._debounce_batches = {}
         self._warm_tasks = set()
+        self._warming_scopes = {}
         self._debounce_counts = defaultdict(int)
         self._debounce_keys = defaultdict(int)
         self._debounce_epochs = defaultdict(int)
@@ -2103,6 +2105,7 @@ class ConversationFlow:
                 if pending['key'] != key:
                     continue
                 pending['entries'][:] = [entry for entry in pending['entries'] if entry['message']['user_id'] != user_id]
+                pending.pop('warmed', None)
                 pending['chars'] = sum(len(entry['text']) + 1 for entry in pending['entries'])
                 pending['ready'].set()
             return
@@ -2183,22 +2186,35 @@ class ConversationFlow:
         text = '\n'.join(entry['text'] for entry in entries).strip()
         task = asyncio.create_task(warm(key[0], str(entries[-1]['message']['user_id']), text), name='memory-warm-query')
         self._warm_tasks.add(task)
-        task.add_done_callback(self._warm_tasks.discard)
+        self._warming_scopes[key[0]] = task
+
+        def finished(done):
+            self._warm_tasks.discard(done)
+            if self._warming_scopes.get(key[0]) is done:
+                self._warming_scopes.pop(key[0], None)
+
+        task.add_done_callback(finished)
         return len(entries)
 
     async def _wait_debounce(self, key, batch):
         scope_id, _user_id = key
-        warmed = 0
         while self._debounce_current(key, batch):
-            warmed = self._warm_recall(key, batch, warmed)
             options = resolved_debounce(self.settings.get(), self.store.get_scope(scope_id))
             deadline = min(batch['last_at'] + options['seconds'], batch['created_at'] + options['max_wait_seconds'])
             remaining = deadline - time.monotonic()
             if batch['sealed'] or not options['enabled'] or remaining <= 0:
+                # A previous reply can hold the turn lock after collection has ended.
+                end = min(deadline, batch['last_at'] if batch['sealed'] else time.monotonic())
+                batch['debounce_ms'] = round(max(0, end - batch['created_at']) * 1000, 1)
                 return
+            # One timer per collecting window. New arrivals reset the quiet period.
+            quiet = warm_wait(batch, time.monotonic())
+            if (quiet <= 0 and self._debounce_batches.get(key) is batch
+                    and scope_id not in self._warming_scopes):
+                batch['warmed'] = self._warm_recall(key, batch, batch.get('warmed', 0))
             batch['ready'].clear()
             try:
-                await asyncio.wait_for(batch['ready'].wait(), timeout=min(remaining, .25))
+                await asyncio.wait_for(batch['ready'].wait(), timeout=min(remaining, .25, quiet if quiet > 0 else .25))
             except asyncio.TimeoutError:
                 pass
 
@@ -2259,7 +2275,8 @@ class ConversationFlow:
                 try:
                     result = await self._handle_observed(scope_id, user_id, text, images, metadata, message,
                         direct=batch['direct'], reply_to_bot=batch['reply_to_bot'], wait=True,
-                        batched=True, collected=entries, debounced=True)
+                        batched=True, collected=entries, debounced=True,
+                        debounce_ms=batch.get('debounce_ms', 0))
                 finally:
                     if self._active_group_entries.get(scope_id) is entries:
                         self._active_group_entries.pop(scope_id, None)
@@ -2278,7 +2295,7 @@ class ConversationFlow:
             self._debounce_futures.discard(batch['future'])
             self._debounce_windows.pop(batch['future'], None)
 
-    async def _handle_observed(self, scope_id, user_id, text, images, metadata, message, *, direct=False, reply_to_bot=False, wait=True, batched=False, collected=None, debounced=False):
+    async def _handle_observed(self, scope_id, user_id, text, images, metadata, message, *, direct=False, reply_to_bot=False, wait=True, batched=False, collected=None, debounced=False, debounce_ms=0):
         scope = self.store.get_scope(scope_id)
         social = getattr(self.chat, 'social', None) or self._fallback
         key = (scope_id, str(user_id))
@@ -2348,7 +2365,7 @@ class ConversationFlow:
                 return {'accepted': False, 'code': 'ingress_busy'}
             batch = {'entries': [], 'future': asyncio.get_running_loop().create_future(), 'reason': decision['reason'],
                      'explicit': decision.get('explicit', False), 'generation': decision.get('generation'),
-                     'planner': dict(decision), 'identity': identity, 'debounced': debounced,
+                     'planner': dict(decision), 'identity': identity, 'debounced': debounced, 'debounce_ms': debounce_ms,
                      'input_metadata': metadata if debounced else None}
             self._batches[key] = batch
             self._scope_jobs[scope_id] += 1
@@ -2695,7 +2712,7 @@ class ConversationFlow:
                 self.store.add_exception('social_error', '被拒绝的消息未能移出对话', withdraw_error, scope_id=scope_id)
         finally:
             self._drop_jobs(batch)
-            timing = {'flow_ms': round((time.monotonic() - started) * 1000, 1),
+            timing = {'debounce_ms': batch.get('debounce_ms', 0), 'flow_ms': round((time.monotonic() - started) * 1000, 1),
                       'planner_ms': batch.get('planner', {}).get('planner_ms', 0),
                       'text_delivery_ms': batch.get('text_delivery_ms', 0),
                       'chat_timings': batch.get('chat_timings', {}),
@@ -2734,7 +2751,7 @@ class ConversationFlow:
 
     async def close(self):
         self._closed = True
-        tasks = self._jobs | self._sticker_jobs | self._extension_jobs
+        tasks = self._jobs | self._sticker_jobs | self._extension_jobs | self._warm_tasks
         self._sticker_tasks.clear()
         for task in list(tasks):
             task.cancel()

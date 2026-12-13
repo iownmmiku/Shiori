@@ -24,7 +24,7 @@ import threading
 import time
 import unicodedata
 from typing import Any, Awaitable, Callable
-from .settings import resolve_model
+from .settings import Settings, resolve_model
 from .db import message_fingerprint, utc_now
 from .timezones import reference_time
 from .timing import measure, timed_lock
@@ -430,8 +430,9 @@ class MemoryEngine:
         self._foreground_busy = foreground_busy or (lambda: False)
         self._configure_resources()
 
-    def _configure_resources(self):
-        options = self._config().get('memory', {})
+    def _configure_resources(self, config=None):
+        config = self._config() if config is None else config
+        options = config.get('memory', {})
         cache_mb = options.get('term_cache_mb', 64)
         cache_mb = cache_mb if type(cache_mb) is int and 0 <= cache_mb <= 256 else 64
         self._term_cache.resize(cache_mb * 1024 * 1024)
@@ -443,7 +444,7 @@ class MemoryEngine:
                 _, (_, _, size) = self._decoded_vectors.popitem(last=False)
                 self._decoded_vector_bytes -= size
         try:
-            request_config = self._request_config(self._config())
+            request_config = self._request_config(config)
         except (KeyError, TypeError, ValueError):
             # Standalone lexical engines need no model configuration at all.
             request_config = None
@@ -460,6 +461,8 @@ class MemoryEngine:
             self._read_capacity = capacity
 
     def _config(self) -> dict:
+        if isinstance(self.settings, Settings):
+            return self.settings.get()  # Already a private deep copy.
         full = self.settings if isinstance(self.settings, dict) else self.settings.get()
         return copy.deepcopy(full) if isinstance(full, dict) else {}
 
@@ -510,11 +513,13 @@ class MemoryEngine:
             return False
         if not config.get("memory", {}).get("semantic_enabled", False) or self._request_config(config) != request_config:
             return False
+        if not documents:
+            return True
         visible = self._visible(scope_id, user_id, config, record_ids=[doc.record['id'] for doc in documents])
         return all(doc.record["id"] in visible and _record_hash(visible[doc.record["id"]]) == _record_hash(doc.record)
                    for doc in documents)
 
-    async def _embed(self, texts, scope_id, guard, *, background=False):
+    async def _embed(self, texts, scope_id, guard, *, background=False, warm_ticket=None):
         if not guard():
             raise PermissionError("记忆授权或模型配置已变化")
         kwargs = {"scope_id": scope_id}
@@ -522,6 +527,8 @@ class MemoryEngine:
         # every HTTP send. Small embedding fakes retain their original API.
         try:
             parameters = inspect.signature(self.embedding_fn).parameters
+            if warm_ticket is not None and 'warm_ticket' in parameters:
+                kwargs['warm_ticket'] = warm_ticket
             if "before_send" in parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
                 kwargs["before_send"] = guard
             if 'background' in parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
@@ -530,15 +537,15 @@ class MemoryEngine:
             pass
         return await self.embedding_fn(texts, **kwargs)
 
-    def _query_options(self):
-        options = self._config().get('memory', {})
+    def _query_options(self, config=None):
+        options = (self._config() if config is None else config).get('memory', {})
         ttl = options.get('query_cache_ttl_seconds', 30)
         count = options.get('query_cache_entries', 64)
         ttl = ttl if type(ttl) is int and 0 <= ttl <= 300 else 30
         count = count if type(count) is int and 0 <= count <= 256 else 64
         return ttl, count
 
-    async def _query_vector(self, query, scope_id, user_id, generation, request_config):
+    async def _query_vector(self, query, scope_id, user_id, generation, request_config, *, warming=False):
         """Share only an identical actor's derived query vector, never permissions.
 
         A departing waiter cannot cancel another turn's request. Once the last
@@ -555,16 +562,18 @@ class MemoryEngine:
             self._query_cache.clear()
             self._query_cache_bytes = 0
         now = time.monotonic()
-        for old_key, (expires, _, size) in list(self._query_cache.items()):
+        for old_key, (expires, _, size, _) in list(self._query_cache.items()):
             if old_key[0] != self._generation or old_key[3] != request_config or expires <= now:
                 self._query_cache.pop(old_key, None)
                 self._query_cache_bytes -= size
         while len(self._query_cache) > count:
-            _, (_, _, size) = self._query_cache.popitem(last=False)
+            _, (_, _, size, _) = self._query_cache.popitem(last=False)
             self._query_cache_bytes -= size
         cached = self._query_cache.get(key) if ttl and count else None
         if cached is not None and cached[0] > now:
             self._query_cache.move_to_end(key)
+            if not warming:
+                self._mark_warm_hit(cached[3])
             return list(cached[1]), True, False
         flight = self._query_flights.get(key)
         joined = flight is not None
@@ -574,8 +583,10 @@ class MemoryEngine:
             if len(self._query_jobs) >= 32:
                 raise RuntimeError('查询向量队列已满，当前使用词法检索')
 
+            ticket = {} if warming else None
+
             async def compute():
-                vector = _vectors(await self._embed([query], scope_id, guard), 1)[0]
+                vector = _vectors(await self._embed([query], scope_id, guard, warm_ticket=ticket), 1)[0]
                 if not guard():
                     raise PermissionError('查询向量返回时权限或模型已变化')
                 lifetime, capacity = self._query_options()
@@ -588,16 +599,16 @@ class MemoryEngine:
                         previous = self._query_cache.pop(key, None)
                         if previous is not None:
                             self._query_cache_bytes -= previous[2]
-                        self._query_cache[key] = (time.monotonic() + lifetime, packed, size)
+                        self._query_cache[key] = (time.monotonic() + lifetime, packed, size, ticket)
                         self._query_cache_bytes += size
                         self._query_cache.move_to_end(key)
                         while (len(self._query_cache) > capacity or self._query_cache_bytes > 4 * 1024 * 1024):
-                            _, (_, _, removed_size) = self._query_cache.popitem(last=False)
+                            _, (_, _, removed_size, _) = self._query_cache.popitem(last=False)
                             self._query_cache_bytes -= removed_size
                 return vector
 
             task = asyncio.create_task(compute(), name='memory-query-vector')
-            flight = {'task': task, 'waiters': 0}
+            flight = {'task': task, 'waiters': 0, 'ticket': ticket}
             self._query_flights[key] = flight
             self._query_jobs.add(task)
 
@@ -616,6 +627,8 @@ class MemoryEngine:
                 vector = await asyncio.shield(task)
             if not guard():
                 raise PermissionError('查询向量等待结束后权限或模型已变化')
+            if not warming:
+                self._mark_warm_hit(flight['ticket'])
             return list(vector), False, joined
         finally:
             flight['waiters'] -= 1
@@ -849,11 +862,14 @@ class MemoryEngine:
             dimension, signature = known
             have = set(connection.execute('SELECT memory_id, version FROM vector_refs WHERE signature=?', (signature,)).fetchall())
         with self.store._lock:
+            now = utc_now()
             # Only chats that exist: reading a scope that does not would create it.
             rows = self.store._conn.execute(
                 "SELECT id, version, scope_id, user_id, json_extract(data,'$.importance') FROM memories "
                 "WHERE status='active' AND scope_id IN (SELECT id FROM scopes) "
-                "AND coalesce(json_extract(data,'$.property'),'')!='memory_relation'").fetchall()
+                "AND coalesce(json_extract(data,'$.property'),'')!='memory_relation' "
+                "AND coalesce(json_extract(data,'$.valid_from'),'')<=? "
+                "AND coalesce(nullif(json_extract(data,'$.valid_to'),''),'~')>?", (now, now)).fetchall()
         tried = set(self._backfill_tried)
         missing = [row for row in rows if (row[0], row[1]) not in have and (row[0], row[1]) not in tried]
         missing.sort(key=lambda row: -(row[4] if type(row[4]) in (int, float) else 0.5))
@@ -1282,6 +1298,13 @@ class MemoryEngine:
                 "items": combined[:limit], "results": combined[:limit], "related": related, "semantic": semantic,
                 "tokenizer": "英文整词＋中文词典分词/二字片段/低权重单字", "algorithm": "BM25 k1=1.2 b=0.75" + (" + weighted RRF" if mode == "hybrid" else "")}
 
+    def _mark_warm_hit(self, ticket):
+        if ticket and ticket.get('usage_id'):
+            try:
+                self.store.mark_warm_hit(ticket.pop('usage_id'))
+            except Exception:
+                pass  # Optional telemetry must not interrupt recall.
+
     async def warm_query(self, scope_id: str, user_id: str, query: str) -> bool:
         """Compute the query vector a coming recall will ask for, under the same key and guard.
 
@@ -1292,12 +1315,13 @@ class MemoryEngine:
         if not self.embedding_fn or not isinstance(query, str) or not query.strip() or len(query) > 12000:
             return False
         config = self._config()
-        ttl, count = self._query_options()
+        self._configure_resources(config)
+        ttl, count = self._query_options(config)
         if (self._closed or not ttl or not count or not config.get('memory', {}).get('semantic_enabled', False)
                 or not self._permission(scope_id, config)):
             return False
         try:
-            await self._query_vector(query, scope_id, str(user_id), self._generation, self._request_config(config))
+            await self._query_vector(query, scope_id, str(user_id), self._generation, self._request_config(config), warming=True)
         except asyncio.CancelledError:
             raise
         except Exception:

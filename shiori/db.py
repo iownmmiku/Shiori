@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 from .timezones import config_zone, ingress_times
+from .memory_recall import origins_for, shared_scopes
 from .chat_prompts import check_extra_prompt, check_persona_prompts, clean_relations
 from .relation_summary import check_relation_summary
 from .memory_events import normalize_episode, episode_content
@@ -1025,8 +1026,7 @@ class Store:
         if include_shared:
             scope = self.get_scope(scope_id)
             space = scope.get('memory_space')
-            origins = {scope_id} | {item['id'] for item in self.list_scopes()
-                                   if space and item.get('memory_space') == space and item.get('enabled', True)}
+            origins = origins_for(self, scope_id, space)
         else:
             origins = None
         clauses, params = self._filters(scope_id, status, MEMORY_STATUSES)
@@ -1142,8 +1142,8 @@ class Store:
         scope = self.get_scope(scope_id)
         if not scope.get("enabled", True):
             return []
-        scopes = {record["id"]: record for record in self.list_scopes()}
         space = scope.get("memory_space", "")
+        scopes = shared_scopes(self, space)
         origin_permissions = {}
 
         def in_boundary(record):
@@ -1162,8 +1162,7 @@ class Store:
 
         # Sources retain their original scope. Sharing is a projection with
         # explicit per-record consent, never a copy or historical merge.
-        origins = [scope_id] + [key for key, value in scopes.items()
-                               if space and value.get('memory_space') == space and value.get('enabled', True)]
+        origins = list(dict.fromkeys([scope_id, *scopes]))
         clauses = ["status='active'", 'scope_id IN (' + ','.join('?' for _ in origins) + ')']
         records = [_memory_view(record) for record in (roots if roots is not None else self._list('memories', clauses, origins))
                    if record.get('status') == 'active' and in_boundary(record)]
@@ -1305,8 +1304,7 @@ class Store:
         with self._lock:
             scope = self.get_scope(scope_id)
             space = scope.get('memory_space')
-            origins = list(dict.fromkeys([scope_id] + [s['id'] for s in self.list_scopes()
-                if space and s.get('memory_space') == space and s.get('enabled', True)]))
+            origins = origins_for(self, scope_id, space)
             if scope_allowed is not None:
                 origins = [origin for origin in origins if scope_allowed(origin)]
             if not origins or not scope.get('enabled', True):
@@ -1380,8 +1378,7 @@ class Store:
             origins = ()
         else:
             space = scope.get('memory_space')
-            origins = tuple(dict.fromkeys([scope_id] + [item['id'] for item in self.list_scopes()
-                if space and item.get('memory_space') == space and item.get('enabled', True)]))
+            origins = tuple(origins_for(self, scope_id, space))
             if scope_allowed is not None:
                 origins = tuple(origin for origin in origins if scope_allowed(origin))
         return Boundary(scope_id, user_id, origins,
@@ -1669,8 +1666,7 @@ class Store:
         """Page in SQL before JSON decoding; authoritative consent follows."""
         scope = self.get_scope(scope_id)
         space = scope.get('memory_space')
-        origins = list(dict.fromkeys([scope_id] + [s['id'] for s in self.list_scopes()
-            if space and s.get('memory_space') == space and s.get('enabled', True)]))
+        origins = origins_for(self, scope_id, space)
         marks = ','.join('?' for _ in origins)
         kinds_sql = ','.join('?' for _ in kinds)
         order = ("COALESCE(json_extract(data,'$.event_at'),json_extract(data,'$.occurred_at'),json_extract(data,'$.event_time_start'),created_at) DESC, id DESC" if events else
@@ -2087,6 +2083,11 @@ class Store:
                   "cost": _number(incoming.get("cost", 0.0), "cost")}
         with self._lock, self._conn:
             return self._write("usage", record, ("created_at", "input_tokens", "output_tokens", "cost"))
+
+    def mark_warm_hit(self, usage_id):
+        with self._lock, self._conn:
+            self._conn.execute("""UPDATE usage SET data=json_set(data,'$.warm_hit',json('true'))
+                WHERE id=? AND json_extract(data,'$.purpose')='embedding_warm'""", (usage_id,))
 
     def list_usage(self, limit: int = 100) -> list[dict]:
         limit = _limit(limit, 10000)

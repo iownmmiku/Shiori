@@ -296,6 +296,7 @@ async function renderPage() {
     window.ShioriQQMonitor?.afterRender();
     window.ShioriUpdates?.afterRender();
     window.ShioriFeatures.afterRender?.();
+    window.ShioriReview?.afterRender();
   } catch (error) { if (id === state.renderId) main.innerHTML = `${heading("",pageNames[state.page],"加载失败，请确认本地服务仍在运行。") }<div class="inline-error">${e(error.message)}</div><div class="section-actions">${button("重新加载","refresh","primary","refresh")}</div>`; }
 }
 
@@ -500,6 +501,10 @@ document.addEventListener("click",async event => {
   const target = event.target.closest("[data-action]"); if (!target || target.disabled) return;
   const action = target.dataset.action, id = target.dataset.id, item = state.records.find(record => record.id === id);
   try {
+    if (["review-load","review-start","review-revert"].includes(action)) {
+      await window.ShioriReview.action(action,target);
+      return;
+    }
     const memoryAction = window.ShioriMemoryEvents?.handleAction(action,target);
     if (memoryAction && await memoryAction) return;
     if (await window.ShioriBackup?.handleAction(action,target)) return;

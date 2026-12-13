@@ -79,6 +79,7 @@ async def test_the_debounce_wait_warms_private_turns_and_group_turns_said_to_her
     flow = ConversationFlow.__new__(ConversationFlow)
     flow.chat = SimpleNamespace(memory=SimpleNamespace(warm_query=warm_query))
     flow._warm_tasks = set()
+    flow._warming_scopes = {}
 
     private = {'entries': [entry('101', '在吗')]}
     covered = flow._warm_recall(('qq:private:101', '101'), private, 0)
@@ -101,5 +102,71 @@ async def test_a_flow_without_a_memory_engine_is_left_alone():
     flow = ConversationFlow.__new__(ConversationFlow)
     flow.chat = SimpleNamespace()
     flow._warm_tasks = set()
+    flow._warming_scopes = {}
     assert flow._warm_recall(('qq:private:101', '101'), {'entries': [entry('101', '在吗')]}, 0) == 1
     assert not flow._warm_tasks
+
+
+@pytest.mark.anyio
+async def test_latest_input_only_after_quiet_period():
+    import time
+    warmed = []
+
+    async def warm_query(scope, user, query):
+        warmed.append(query)
+
+    flow = ConversationFlow.__new__(ConversationFlow)
+    flow.chat = SimpleNamespace(memory=SimpleNamespace(warm_query=warm_query))
+    flow._warm_tasks = set()
+    flow._warming_scopes = {}
+    flow.settings = SimpleNamespace(get=lambda: {'debounce': {'enabled': True, 'seconds': .65}})
+    flow.store = SimpleNamespace(get_scope=lambda scope: {})
+    flow._debounce_current = lambda *args: True
+    key = ('qq:private:101', '101')
+    batch = dict(entries=[], last_at=time.monotonic(), created_at=time.monotonic(), sealed=False, ready=asyncio.Event())
+    flow._debounce_batches = {key: batch}
+    task = asyncio.create_task(flow._wait_debounce(key, batch))
+    for i in range(7):
+        batch['entries'].append(entry('101', str(i)))
+        batch['last_at'] = time.monotonic()
+        batch['ready'].set()
+        await asyncio.sleep(.02)
+    assert not warmed
+    await task
+    await flow._wait_debounce(key, batch)
+    assert warmed == ['0\n1\n2\n3\n4\n5\n6']
+    batch['sealed'] = True
+    batch['entries'].append(entry('101', '7'))
+    await flow._wait_debounce(key, batch)
+    assert len(warmed) == 1
+
+
+@pytest.mark.anyio
+async def test_warming_cost_and_local_recall_without_scope_scan(tmp_path, monkeypatch):
+    import httpx
+    from shiori.provider import Provider
+    from shiori.statistics import activity
+
+    async def post(client, url, **kwargs):
+        return httpx.Response(200, json={'data': [{'index': 0, 'embedding': [1., 0.]}],
+                                         'usage': {'prompt_tokens': 10}})
+
+    monkeypatch.setattr(httpx.AsyncClient, 'post', post)
+    store, engine = engine_for(tmp_path, None)
+    engine.settings['memory']['embedding_price'] = 2
+    provider = Provider(SimpleNamespace(get=lambda: deepcopy(engine.settings)), store)
+    engine.embedding_fn = provider.embed
+    monkeypatch.setattr(store, 'list_scopes', lambda: pytest.fail('local recall scanned other chats'))
+    try:
+        assert await engine.warm_query('web:default', 'owner', '咖啡')
+        assert await engine.warm_query('web:default', 'owner', '咖啡')
+        assert await engine.warm_query('web:default', 'owner', '茶')
+        for _ in range(2):
+            result = await engine.inspect('web:default', 'owner', '咖啡')
+            assert result['semantic']['query_cache_hit'], result['semantic']
+        row, = activity(store, ('2000', '2999'))['purposes']
+        assert row['purpose'] == 'embedding_warm' and row['hits'] == 1 and row['calls'] == 2
+        assert row['unused_cost'] == row['cost'] / 2 > 0
+    finally:
+        await engine.aclose()
+        store.close()

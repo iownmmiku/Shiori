@@ -62,6 +62,8 @@ async def test_backfill_gives_untouched_memories_a_vector(tmp_path, monkeypatch)
         before = covered()
         assert first['id'] in before and len(before) <= 12
         missing = sorted((item for item in others if item['id'] not in before), key=lambda item: -item['importance'])
+        for index in range(48):
+            preference(store, f'过期 {index}', valid_to='2020-01-01T00:00:00Z', importance=1)
         assert await engine.backfill_vectors(batches=2) == 24        # two batches of twelve
         await engine.wait_for_index()
         assert covered() - before == {item['id'] for item in missing[:24]}   # most important first

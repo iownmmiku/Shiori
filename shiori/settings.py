@@ -510,6 +510,10 @@ class Settings:
         with self._lock:
             return copy.deepcopy(self._data)
 
+    def profile_settings(self):
+        with self._lock:
+            return copy.deepcopy({key: self._data[key] for key in ('bot_profiles', 'language')})
+
     def public(self) -> dict:
         data = self.get()
         data['model']['api_key_set'] = bool(data['model'].pop('api_key', ''))

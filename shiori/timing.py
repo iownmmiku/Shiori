@@ -50,6 +50,12 @@ def current_trace_id():
     return trace.id if trace else None
 
 
+def first_token(milliseconds):
+    trace = _active()
+    if trace is not None:
+        trace.durations.setdefault('first_token_ms', milliseconds / 1000)
+
+
 def add_duration(name, seconds):
     trace = _active()
     if trace is not None and isinstance(seconds, (int, float)) and math.isfinite(seconds):
