@@ -58,6 +58,7 @@ class UpstreamStreamError(ModelStreamError):
         else:
             code, status, detail = None, None, error
         self.code = code if isinstance(code, int) and not isinstance(code, bool) else None
+        self.error_code = code if type(code) in (int, str) else None
         self.status = str(status or '')[:60]
         self.detail = ' '.join(str(detail or '').split())[:160]
         self.produced = produced          # answer text or tool-call fragments had already arrived

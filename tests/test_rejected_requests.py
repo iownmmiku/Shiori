@@ -6,6 +6,7 @@ prompt: the chat failed for twelve hours, a plain "栗子" included. Local fakes
 """
 import asyncio
 import json
+from copy import deepcopy
 
 import httpx
 import pytest
@@ -28,10 +29,18 @@ def anyio_backend():
     return 'asyncio'
 
 
+def fixture_settings(tmp_path, patch):
+    # Validate the normal configuration, but keep the fake transport entirely in memory.
+    settings = Settings(tmp_path)
+    config = settings.update(patch, dry_run=True)
+    settings.get = lambda: deepcopy(config)
+    return settings
+
+
 @pytest.fixture
 def provider(tmp_path, monkeypatch):
-    store, settings = Store(tmp_path), Settings(tmp_path)
-    settings.update({'model': {'base_url': 'https://fixture.invalid/v1', 'model': 'fixture', 'api_key': 'fixture-key-not-real'}})
+    store = Store(tmp_path)
+    settings = fixture_settings(tmp_path, {'model': {'base_url': 'https://fixture.invalid/v1', 'model': 'fixture', 'api_key': 'fixture-key-not-real'}})
     seen, answers = [], []
     original = httpx.AsyncClient
 
@@ -100,8 +109,10 @@ def test_which_failures_withdraw_messages():
         error.status_code = status
         return error
     assert rejected_request(ProviderContentFilterError()) == 'content_filter'
-    assert rejected_request(with_status(ProviderError('x'), 400)) == 'rejected'
-    assert rejected_request(with_status(ProviderError('x'), 422)) == 'rejected'
+    for status in (400, 422):
+        error = with_status(ProviderError('x'), status)
+        assert rejected_request(error) == ''
+        assert '不会再带进对话' not in _failure_feedback(error)
     for kept in (with_status(ProviderError('x'), 401), with_status(ProviderError('x'), 403),
                  with_status(ProviderRateLimitError('x'), 429), with_status(ProviderOutputBudgetError(), 400),
                  ProviderError('no status'), ValueError('x')):
@@ -122,8 +133,10 @@ def test_withdrawn_messages_leave_history_and_take_earlier_unanswered_lines(tmp_
         refused = [say(store, PRIVATE, 101, f'被拒的第{i}句') for i in range(3)]
         store.add_message(PRIVATE, 'assistant', 'assistant', '这次回复没能完成', failure_feedback=True)
         current = say(store, PRIVATE, 101, '栗子')
+        later = say(store, PRIVATE, 101, '新消息')
         before = store.blocked_memory_sources(PRIVATE)        # warm the cache: the new event must still show
         withdrawn = withdraw_rejected(store, PRIVATE, [{'message': current}], ProviderContentFilterError())
+        assert later['id'] not in withdrawn
         assert withdrawn == [item['id'] for item in refused] + [current['id']]
         assert store.blocked_memory_sources(PRIVATE) == before | set(withdrawn)
         event = next(e for e in store.list_events() if e['kind'] == REJECTED_EVENT)
@@ -141,7 +154,7 @@ def test_in_a_group_only_the_same_people_and_at_most_twenty(tmp_path):
         mine = [say(store, GROUP, 101, f'第{i}句') for i in range(WITHDRAW_MAX + 5)]
         other = say(store, GROUP, 102, '路过')
         current = say(store, GROUP, 101, '在吗')
-        error = ProviderError('模型服务返回 400：服务请求失败。')
+        error = ProviderContentFilterError()
         error.status_code = 400
         withdrawn = withdraw_rejected(store, GROUP, [{'message': current}], error)
         assert other['id'] not in withdrawn and len(withdrawn) == WITHDRAW_MAX + 1
@@ -151,9 +164,10 @@ def test_in_a_group_only_the_same_people_and_at_most_twenty(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_after_a_refusal_the_next_message_is_answered_without_it(tmp_path):
-    settings, store = Settings(tmp_path), Store(tmp_path)
-    settings.update({'model': {'base_url': 'https://fixture.invalid/v1', 'model': 'fixture'},
+@pytest.mark.parametrize('blocked', [True, False])
+async def test_next_prompt_excludes_only_confirmed_content_blocks(tmp_path, blocked):
+    store = Store(tmp_path)
+    settings = fixture_settings(tmp_path, {'model': {'base_url': 'https://fixture.invalid/v1', 'model': 'fixture'},
                      'onebot': {'enabled': True, 'chat_policy': 'blacklist', 'access_token': 'fixture-onebot-token'},
                      'debounce': {'enabled': False}, 'stickers': {'enabled': False}, 'memory': {'organization_enabled': False}})
     store.upsert_scope({'id': PRIVATE, 'auto_memory': False, 'plan_enabled': False, 'merge_window_ms': 0})
@@ -164,8 +178,12 @@ async def test_after_a_refusal_the_next_message_is_answered_without_it(tmp_path)
             if kwargs.get('purpose', 'chat') != 'chat':
                 return {'content': '', 'message': {'role': 'assistant', 'content': ''}, 'tool_calls': [], 'usage': {}}
             calls.append(json.dumps(messages, ensure_ascii=False))
-            if '不该说的话' in calls[-1]:
-                raise ProviderContentFilterError()
+            if len(calls) == 1:
+                if blocked:
+                    raise ProviderContentFilterError()
+                error = ProviderError('model names are case-sensitive')
+                error.status_code = 400
+                raise error
             return {'content': '嗯嗯', 'message': {'role': 'assistant', 'content': '嗯嗯'}, 'tool_calls': [], 'usage': {}}
     chat = ChatService(store, settings, Model())
     bridge = OneBotBridge(store, settings, chat)
@@ -189,9 +207,12 @@ async def test_after_a_refusal_the_next_message_is_answered_without_it(tmp_path)
         await bridge.stop()
         await chat.close()
     try:
-        assert len(calls) == 2 and '栗子' in calls[1] and '不该说的话' not in calls[1]
-        assert any('内容过滤' in text for text in sent) and sent[-1] == '嗯嗯'
-        assert [e['details']['reason'] for e in store.list_events() if e['kind'] == REJECTED_EVENT] == ['content_filter']
+        assert len(calls) == 2 and '栗子' in calls[1]
+        assert ('不该说的话' not in calls[1]) is blocked
+        assert any('内容过滤' in text for text in sent) is blocked
+        assert sent[-1] == '嗯嗯'
+        reasons = [e['details']['reason'] for e in store.list_events() if e['kind'] == REJECTED_EVENT]
+        assert reasons == (['content_filter'] if blocked else [])
     finally:
         store.close()
 
@@ -217,3 +238,65 @@ def test_a_short_first_token_wait_is_kept_for_tasks_that_can_move_to_the_backup(
     finally:
         store.close()
     assert seen == [expected]
+
+
+@pytest.mark.parametrize('status,body,blocked', [
+    (400, 'Bad Request', False),
+    (400, {'code': 'DataInspectionFailed', 'message': 'Input data may contain inappropriate content.'}, True),
+    (400, {'error': {'code': 'data_inspection_failed'}}, True),
+    (400, {'error': {'code': '1301', 'message': 'blocked'}}, True),
+    (400, {'error': {'code': 1301}}, True),
+    (400, {'error': {'message': 'Content Exists Risk', 'type': 'invalid_request_error'}}, True),
+    (400, '400 Content Exists Risk', True),
+    (400, {'error': {'code': 1302, 'message': 'request 1301 failed'}}, False),
+    (400, {'error': {'message': '1301'}}, False),
+    (400, {'error': {'code': 'data_inspection_failed_retry'}}, False),
+    (400, {'error': {'message': 'Unknown parameter: Content Exists Risk'}}, False),
+    (400, {'error': {'message': 'Model names are case-sensitive'}}, False),
+    (422, {'error': {'message': 'unknown safety_settings parameter'}}, False),
+    (403, {'error': {'message': 'moderation API access denied'}}, False),
+    (400, {'error': {'message': '请求参数区分大小写，大小写敏感'}}, False),
+    (422, {'detail': [{'msg': 'invalid field', 'input': 'content_filter'}]}, False),
+    (403, {'error': {'code': 'content_policy_violation', 'message': 'denied'}}, True),
+    (400, {'error': {'status': 'SAFETY', 'message': 'stream_options'}}, True),
+    (422, {'error': {'message': 'Your request was blocked by the content filter'}}, True),
+    (400, BLOCKED, True),
+])
+def test_http_status_does_not_decide_what_leaves_history(provider, status, body, blocked):
+    model, store, calls, answers = provider
+    answers.append((status, body))
+    message = say(store, PRIVATE, 101, '正常消息')
+    with pytest.raises(ProviderError) as caught:
+        complete(model)
+    assert caught.value.status_code == status
+    assert isinstance(caught.value, ProviderContentFilterError) is blocked
+    if blocked:
+        assert len(calls) == 1
+    withdrawn = withdraw_rejected(store, PRIVATE, [{'message': message}], caught.value)
+    assert withdrawn == ([message['id']] if blocked else [])
+    assert (message['id'] in store.blocked_memory_sources(PRIVATE)) is blocked
+    assert bool(store.last_event(REJECTED_EVENT)) is blocked
+
+
+@pytest.mark.parametrize('code,detail,blocked', [
+    (400, 'field names are case-sensitive', False),
+    ('content_filter', 'blocked', True),
+    ('data_inspection_failed', 'blocked', True),
+    ('DataInspectionFailed', 'blocked', True),
+    (1301, 'blocked', True),
+    ('1301', 'blocked', True),
+    (400, 'Content Exists Risk', True),
+    (1302, 'request 1301 failed', False),
+    (422, 'Unsupported moderation parameter', False),
+])
+def test_stream_errors_use_the_same_content_verdict(provider, monkeypatch, code, detail, blocked):
+    from shiori.model_stream import UpstreamStreamError
+
+    async def failed_stream(*args, **kwargs):
+        raise UpstreamStreamError({'code': code, 'message': detail}, produced=False)
+
+    monkeypatch.setattr('shiori.provider.receive_chat', failed_stream)
+    with pytest.raises(ProviderError) as caught:
+        complete(provider[0])
+    assert isinstance(caught.value, ProviderContentFilterError) is blocked
+    assert bool(rejected_request(caught.value)) is blocked

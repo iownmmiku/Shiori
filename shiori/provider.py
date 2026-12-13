@@ -47,12 +47,22 @@ class ProviderContentFilterError(ProviderError):
 FIRST_TOKEN_DEFAULT_SECONDS = 90
 
 
-# Words a relay or model service uses when it blocks a request for its content (12-11: the relay
-# answered such requests with a bare 400, and the reason was thrown away).
-CONTENT_REFUSAL_WORDS = ('content_filter', 'content filter', 'content policy', 'content_policy', 'safety',
-                         'prohibited_content', 'prohibited content', 'blocklist', 'block_reason', 'blockreason',
-                         'moderation', 'sensitive', 'harm_category', 'responsible_ai',
-                         '违规', '违禁', '敏感', '内容审核', '内容安全', '不当内容', '审核未通过')
+# Only explicit provider codes or a statement of a block can exclude chat history.
+# Parameter names (safety_settings, moderation, etc.) are not verdicts.
+_CONTENT_CODES = frozenset({
+    'data_inspection_failed', 'datainspectionfailed',
+    'content_filter', 'content_filtered', 'content_policy_violation', 'prohibited_content',
+    'safety', 'safety_violation', 'safety_block', 'blocked_by_safety', 'sensitive_content',
+    'responsibleaipolicyviolation', 'responsible_ai_policy_violation', 'moderation_blocked',
+})
+_BLOCK_MESSAGE = re.compile(
+    r'\b(?:content|prompt|input|request|response|message) (?:was |has been |is )?(?:blocked|rejected|filtered) '
+    r'(?:by|due to|for|because of) (?:the |a |our )?(?:content (?:filter|policy)|safety|moderation|sensitive content)\b'
+    r'|\b(?:violates?|violated|violation of|triggered|triggering) (?:the |our |a )?(?:content (?:policy|filter)|safety policy)\b'
+    r'|\b(?:content policy violation|prohibited content detected|sensitive content detected)\b'
+    r'|(?:请求|输入|提示词|消息|内容|回答|输出)(?:内容)?(?:中)?(?:存在|包含|含有|涉及|触发|命中)(?:违规|违禁|敏感|不当内容|内容过滤|安全策略)'
+    r'|(?:内容|请求|输入|安全)审核(?:未通过|不通过)|未通过(?:内容|安全)审核|(?:违规|敏感|违禁)内容(?:已|被)拦截'
+)
 _SECRET_TEXT = re.compile(r'sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+|(?:api[_-]?key|token|key)=\S+', re.IGNORECASE)
 
 
@@ -80,8 +90,35 @@ def upstream_detail(response) -> str:
 
 
 def content_refusal(detail: str) -> bool:
-    low = (detail or '').casefold()
-    return any(word in low for word in CONTENT_REFUSAL_WORDS)
+    low = ' '.join((detail or '').casefold().split())
+    return (low in _CONTENT_CODES or bool(_BLOCK_MESSAGE.search(low))
+            or bool(re.fullmatch(r'(?:400[: ]+)?content exists risk[.!。]?', low)))
+
+
+def _blocked_code(code):
+    # GLM uses a numeric business code. Never search for it inside free-form text.
+    value = str(code).strip().casefold()
+    return value == '1301' or value in _CONTENT_CODES
+
+
+def _blocked_response(response):
+    if response.status_code not in (400, 403, 422):
+        return False
+    text = response.text[:8000]
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return content_refusal(text)
+    if isinstance(body, dict):
+        error = body.get('error', body)
+        if isinstance(error, dict):
+            if (_blocked_code(error.get('code')) or
+                    any(str(error.get(k, '')).strip().casefold() in _CONTENT_CODES for k in ('type', 'status'))):
+                return True
+            error = error.get('message') or error.get('detail') or body.get('message')
+    else:
+        error = body
+    return isinstance(error, str) and content_refusal(error)
 
 
 class ProviderOutputBudgetError(ProviderError):
@@ -987,7 +1024,7 @@ class Provider:
                             raise ProviderOutputBudgetError(retryable=side_effect_free and purpose in (
                                 'chat', 'planner', 'summary', 'memory_extract', 'jargon_learning', 'expression_learning',
                                 'sticker_select')) from exc
-                        if content_refusal(f'{exc.status} {exc.detail}'):
+                        if content_refusal(exc.status) or content_refusal(exc.detail) or _blocked_code(exc.error_code):
                             error = ProviderContentFilterError()
                             error.upstream_message = f'{exc.status} {exc.detail}'.strip()
                         else:
@@ -999,6 +1036,11 @@ class Provider:
                         raise ProviderError(str(exc)) from exc
                     if response.status_code >= 300:
                         dispatched = False
+                    if _blocked_response(response):
+                        failure = ProviderContentFilterError()
+                        failure.status_code = response.status_code
+                        failure.upstream_message = upstream_detail(response)
+                        raise failure
                     if (purpose == 'planner' and format_mode == 'auto' and format_fallbacks == 0
                             and payload.get('response_format') and self._unsupported_format(response)):
                         # A definite 400/422 rejected the parameter before a
@@ -1031,10 +1073,7 @@ class Provider:
                             payload.pop('stream_options', None)
                             self.store.add_event('model', '模型不支持流式参数，本次改用普通响应')
                             continue
-                    if (response.status_code == 400 and payload.get('tools')
-                            and not content_refusal(upstream_detail(response))):
-                        # A request blocked for its content is not about tools: sending it again
-                        # without them only repeats the refusal.
+                    if response.status_code == 400 and payload.get('tools'):
                         payload.pop('tools', None)
                         payload.pop('tool_choice', None)
                         _, payload['max_tokens'] = await self._reserve(cfg, scope_id, purpose,
@@ -1048,8 +1087,6 @@ class Provider:
                 detail = upstream_detail(response)
                 if response.status_code == 429:
                     failure = ProviderRateLimitError('模型服务返回429：服务限流或额度受限，请检查服务商用量或稍后重试。', retryable=True)
-                elif response.status_code in (400, 403, 422) and content_refusal(detail):
-                    failure = ProviderContentFilterError()
                 else:
                     reason = {401: '密钥无效或未授权', 403: '无访问权限', 404: '地址或模型不存在'}.get(response.status_code, '服务请求失败')
                     failure = ProviderError(f'模型服务返回 {response.status_code}：{reason}。', retryable=500 <= response.status_code <= 599)

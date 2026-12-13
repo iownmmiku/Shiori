@@ -234,14 +234,8 @@ WITHDRAW_MAX = 20
 
 
 def rejected_request(exc):
-    """'content_filter' or 'rejected' when the model service refused this request itself, else ''."""
-    if isinstance(exc, ProviderContentFilterError):
-        return 'content_filter'
-    status = getattr(exc, 'status_code', None)
-    if (isinstance(exc, ProviderError) and type(status) is int and status in (400, 422)
-            and not isinstance(exc, (ProviderOutputBudgetError, ProviderStreamError, ProviderRateLimitError))):
-        return 'rejected'
-    return ''
+    """HTTP status alone never identifies a content block."""
+    return 'content_filter' if isinstance(exc, ProviderContentFilterError) else ''
 
 
 def withdraw_rejected(store, scope_id, entries, exc):
@@ -260,7 +254,11 @@ def withdraw_rejected(store, scope_id, entries, exc):
     current = [message['id'] for message in messages]
     people = {str(message.get('user_id')) for message in messages}
     earlier = []
-    for message in reversed(store.list_messages(scope_id, limit=WITHDRAW_LOOKBACK)):
+    try:
+        history = store.list_messages(scope_id, limit=WITHDRAW_LOOKBACK, before=current[-1])
+    except ValueError:  # The request was removed while the model was running.
+        history = []
+    for message in reversed(history):
         if message.get('role') == 'assistant' and not (message.get('metadata') or {}).get('failure_feedback'):
             break
         if (message.get('role') == 'user' and str(message.get('user_id')) in people
@@ -279,8 +277,6 @@ def _failure_feedback(exc, *, planner=False):
     if isinstance(exc, ProviderContentFilterError):
         return ('模型服务对这次请求触发了内容过滤，未返回可用回复。' if planner
                 else '模型服务对这次请求触发了内容过滤，没有回复；这几条消息之后不会再带进对话。')
-    if not planner and rejected_request(exc) == 'rejected':
-        return '模型服务拒绝了这次请求，没有回复；这几条消息之后不会再带进对话。如果一直这样，请查看运行日志。'
     if isinstance(exc, PlanValidationError):
         return '回复判断模型返回了无效格式，本次未生成回复；请查看运行日志中的 Planner 错误。'
     if isinstance(exc, ProviderStreamError):
