@@ -547,7 +547,7 @@ class Store:
                       "auto_memory": True, "quiet_start": "", "quiet_end": "", "allow_tools": True,
                       "plan_enabled": None, "trigger_at": None, "trigger_reply": None, "trigger_name": None, "proactive_reply": None,
                       "always_reply": False, "expression_learn": False, "expression_use": False, "context_compress": False,
-                      "memory_space": "", "use_persona_knowledge": True, "echo_repeat": 0, "daily_min_replies": 0,
+                      "memory_space": "", "use_persona_knowledge": True, "echo_repeat": 0, "echo_chance": 100, "daily_min_replies": 0,
                       "extra_prompt": "", "relation_summary": "",
                       "planner_min_interval_ms": None, "planner_daily_calls": None,
                       "planner_daily_tokens": None, "planner_max_age_ms": None, "planner_eagerness": None,
@@ -570,6 +570,8 @@ class Store:
                 _boolean(record[field], field)
             if type(record["echo_repeat"]) is not int or record["echo_repeat"] not in (0, *range(2, 11)):
                 raise ValueError("跟着复读的人数须为 0（关闭）或 2—10")
+            if type(record["echo_chance"]) is not int or not 1 <= record["echo_chance"] <= 100:
+                raise ValueError("跟着复读的概率须为 1—100")
             if type(record["daily_min_replies"]) is not int or not 0 <= record["daily_min_replies"] <= 50:
                 raise ValueError("每天至少说几次须为 0（关闭）到 50")
             check_extra_prompt(record["extra_prompt"])

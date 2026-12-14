@@ -521,6 +521,8 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
             data['daily_tokens'] = max(0, min(10000000, int(data['daily_tokens'] or 0)))
         if 'echo_repeat' in data and (type(data['echo_repeat']) is not int or data['echo_repeat'] not in (0, *range(2, 11))):
             raise ValueError('跟着复读的人数须为 0（关闭）或 2—10')
+        if 'echo_chance' in data and (type(data['echo_chance']) is not int or not 1 <= data['echo_chance'] <= 100):
+            raise ValueError('跟着复读的概率须为 1—100')
         if 'daily_min_replies' in data and (type(data['daily_min_replies']) is not int or not 0 <= data['daily_min_replies'] <= 50):
             raise ValueError('每天至少说几次须为 0（关闭）到 50')
         if 'extra_prompt' in data:

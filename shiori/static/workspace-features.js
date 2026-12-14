@@ -78,6 +78,7 @@ function scopeModal(item = null) {
   const group = id => $(`[data-scope-group="${id}"]`,body), grid = id => $(`[data-scope-group="${id}"] .scope-advanced-grid`,body);
   const talk = grid("talk"), style = grid("style");
   if(String(item?.id || "").startsWith("qq:group:")) (talk || body).insertAdjacentHTML("beforeend",select("echo_repeat","跟着复读",[["0","关闭"],...[2,3,4,5].map(n => [String(n),`${n} 个人接连发同一句时跟一条`])],String(item?.echo_repeat ?? 0)));
+  if(String(item?.id || "").startsWith("qq:group:")) { const chance = Number(item?.echo_chance ?? 100); (talk || body).insertAdjacentHTML("beforeend",select("echo_chance","跟着复读的概率",[...new Set([100,70,50,30,10,chance])].filter(n => n >= 1 && n <= 100).sort((a,b) => b-a).map(n => [String(n),n === 100 ? "100%（凑够人数就跟）" : `${n}%（凑够人数时随机跟）`]),String(chance))); }
   if(/^(qq|qqofficial):(group|private):/.test(String(item?.id || ""))) (style || body).insertAdjacentHTML("beforeend",textarea("extra_prompt","本会话补充提示词",item?.extra_prompt || "",`只对这个会话生效，加在人格的${String(item.id).includes(":group:") ? "群聊" : "私聊"}提示词后面；留空表示不加。`,"rows=\"3\" maxlength=\"1000\""));
   if(String(item?.id || "").startsWith("qq:group:")) { const daily = Number(item?.daily_min_replies ?? 0); (talk || body).insertAdjacentHTML("beforeend",select("daily_min_replies","每天至少说几次",[["0","关闭"],...[...new Set([3,5,10,15,20,daily])].filter(n => n > 0).sort((a,b) => a-b).map(n => [String(n),`${n} 次（说少了就降低接话门槛）`])],String(daily))); }
   (group("style") || body).insertAdjacentHTML("beforeend",debounceFields(item || {}));

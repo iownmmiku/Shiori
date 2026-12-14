@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import random
 import re
 import time
 from collections import defaultdict, deque
@@ -68,9 +69,15 @@ FEEDBACK_BOOST, FEEDBACK_HALF_LIFE = 40.0, 600.0
 # Joining in (复读): when a group's `echo_repeat` is N (2-10), N different
 # members sending the same short plain line one after another make her send
 # it once too, without asking a model. One line per run, at most one run per
-# ECHO_COOLDOWN_SECONDS in a group.
+# ECHO_COOLDOWN_SECONDS in a group. `echo_chance` (1-100, default 100) is the
+# percent chance she joins a run that would otherwise be joined; a run is
+# rolled for once. A run is never joined when the line is one she sent herself
+# right before the run began or while it went on: the group repeating her own
+# words does not make her say them again. ECHO_LOOKBACK recent messages are
+# read for that, once per run that reaches N.
 ECHO_MAX_CHARS = 50
 ECHO_COOLDOWN_SECONDS = 120.0
+ECHO_LOOKBACK = 60
 # A daily minimum (每天至少说几次): when a group's `daily_min_replies` is N,
 # her messages in it today are compared with N spread evenly over the
 # speaking day (08:00 to midnight local, less its quiet hours). While she is
@@ -167,6 +174,14 @@ def _value(scope, key, default=None):
 
 def _words(text):
     return set(re.findall(r'[a-z0-9_]+|[\u3400-\u9fff]', str(text).casefold()))
+
+
+def _own_lines(message):
+    """Every line one of her stored messages put in the chat: the whole text, each line, each sent part."""
+    content = str(message.get('content') or '')
+    parts = (message.get('metadata') or {}).get('reply_parts') or []
+    return {item.strip() for item in (content, *content.splitlines(), *(p for p in parts if isinstance(p, str)))
+            if item.strip()}
 
 
 def _quiet(scope, settings=None):
@@ -1842,6 +1857,7 @@ class ConversationFlow:
         self._extension_jobs = set()
         # Per group: the run of identical lines being counted, and when she last joined one.
         self._echo, self._echoed_at = {}, {}
+        self._roll = random.random   # the echo_chance draw; tests replace it
         self._closed = False
         # A bridge that knows a group's send limit sets these: pace(scope)
         # waits for room, send_room(scope) is the free count or None.
@@ -1860,7 +1876,7 @@ class ConversationFlow:
         group = scope_id.startswith(('qq:group:', 'qqofficial:group:'))
         key = (scope_id, 'group') if group else actor_key
         scope = self.store.get_scope(scope_id)
-        line = self._echo_line(scope_id, scope, user_id, text, images, metadata)
+        line = self._echo_line(scope_id, scope, user_id, text, images, metadata, message)
         if line and await self._send_echo(scope_id, user_id, line, message):
             return {'accepted': True, 'code': 'echoed'}
         schedule_delivery = getattr(self, 'schedule_delivery', None)
@@ -1902,7 +1918,7 @@ class ConversationFlow:
         return await self._handle_observed(scope_id,user_id,text,images,metadata,message,
                                            direct=direct,reply_to_bot=reply_to_bot,wait=wait)
 
-    def _echo_line(self, scope_id, scope, user_id, text, images, metadata):
+    def _echo_line(self, scope_id, scope, user_id, text, images, metadata, message=None):
         """The line to send when this message completes a run of identical lines, else None."""
         needed = scope.get('echo_repeat') or 0
         if not scope_id.startswith('qq:group:') or type(needed) is not int or needed < 2:
@@ -1916,7 +1932,8 @@ class ConversationFlow:
             return None
         run = self._echo.get(scope_id)
         if run is None or run['line'] != line:
-            run = self._echo[scope_id] = {'line': line, 'members': set(), 'done': False}
+            first = message.get('id') if isinstance(message, dict) else None
+            run = self._echo[scope_id] = {'line': line, 'members': set(), 'done': False, 'first_id': first}
             while len(self._echo) > 512:
                 self._echo.pop(next(iter(self._echo)))
         run['members'].add(str(user_id))
@@ -1927,7 +1944,22 @@ class ConversationFlow:
             return None
         if time.monotonic() - self._echoed_at.get(scope_id, -float('inf')) < ECHO_COOLDOWN_SECONDS:
             return None
+        if self._said_in_run(scope_id, run):
+            return None
+        chance = scope.get('echo_chance', 100)
+        if type(chance) is not int or not 1 <= chance <= 100:
+            chance = 100
+        if chance < 100 and self._roll() * 100 >= chance:
+            return None
         return line
+
+    def _said_in_run(self, scope_id, run):
+        """She sent the run's line herself, in the message just before its first line or during it."""
+        recent = self.store.list_messages(scope_id, limit=ECHO_LOOKBACK)
+        ids = [item.get('id') for item in recent]
+        start = ids.index(run['first_id']) - 1 if run.get('first_id') in ids else 0
+        return any(item.get('role') == 'assistant' and run['line'] in _own_lines(item)
+                   for item in recent[max(start, 0):])
 
     async def _send_echo(self, scope_id, user_id, line, message):
         """Join the run with the same line, as a plain message of her own."""

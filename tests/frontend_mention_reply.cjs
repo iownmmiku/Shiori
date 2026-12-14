@@ -100,7 +100,7 @@ async function main(){
       style:['bot_name','bot_aliases','output_override'],memory:['memory_space','dictionary_learn','context_compress','expression_learn','expression_use'],
       limits:['merge_window_ms','daily_tokens','planner_min_interval_ms','planner_daily_calls','planner_daily_tokens','planner_max_age_ms','allow_mcp']}))
     for(const name of names)assert.ok(groups[group].includes(`name="${name}"`),`${name} belongs in ${group}`);
-  for(const name of ['echo_repeat','daily_min_replies','extra_prompt','debounce_enabled'])assert.ok(modalHTML.includes(`name="${name}"`),`${name} still offered`);
+  for(const name of ['echo_repeat','echo_chance','daily_min_replies','extra_prompt','debounce_enabled'])assert.ok(modalHTML.includes(`name="${name}"`),`${name} still offered`);
   assert.ok(!modalHTML.includes('name="relation_summary"'),'a group has no current relation');
   // A QQ private chat has its own current relation (relation_summary.py), with a button to summarize it now.
   const privateChat={id:'qq:private:42',name:'私聊',relation_summary:'你们是恋人',relation_summary_by:'auto',relation_summary_at:'2026-12-05T16:00:00Z'};
