@@ -26,6 +26,14 @@ from shiori.settings import DEFAULTS, resolve_model
     ('[消息 0a1b2c3d，说话人 42，称呼 斑鸠] 想得美', '想得美'),
     ('[当前请求人 42，引用消息 无]\n行吧', '行吧'),
     ('先说好【历史消息 · 发送：2026-11-19T10:00:00+08:00】别迟到', '先说好别迟到'),
+    # Asides saying whom a part is for, as sent in a group on 2026-12-15 (QQ numbers changed).
+    ('（对着 1070000001）谁燃尽了啊！我还没到那个地步吧……\n（对着 1070000002，语气别扭，明显心虚地找补）反正我没事',
+     '谁燃尽了啊！我还没到那个地步吧……\n反正我没事'),
+    ('（对着 1070000003）\n你先别急\n\n（对着 1070000004 和 1070000005）你们俩也是', '你先别急\n\n你们俩也是'),
+    ('（对着斑鸠，小声）知道啦', '知道啦'),
+    ('(朝着 42) 行吧', '行吧'),
+    ('（对 1070000001）嗯', '嗯'),
+    ('（对@斑鸠）嗯', '嗯'),
 ])
 def test_copied_context_labels_are_removed(reply, clean):
     assert strip_context_labels(reply).strip() == clean
@@ -38,6 +46,11 @@ def test_copied_context_labels_are_removed(reply, clean):
     '消息 e259f635 是什么意思？',
     '`【消息 e259f635】` 是日志里的格式',           # code stays intact
     '[1, 2, 3]',
+    '（叹气）算了，随你',                             # an aside about herself is the persona's style
+    '（小声）……谢谢',
+    '（对，就是这样）',
+    '我对着镜子练了半天',
+    '他说（对着 42）这种格式很怪',                   # only at a line start
 ])
 def test_ordinary_brackets_are_kept(reply):
     assert strip_context_labels(reply) == reply
@@ -46,6 +59,11 @@ def test_ordinary_brackets_are_kept(reply):
 def test_a_label_the_user_typed_is_kept():
     text = '【当前请求人 3180678156】是什么？'
     assert strip_context_labels('你说的【当前请求人 3180678156】是系统格式。', user_text=text) == '你说的【当前请求人 3180678156】是系统格式。'
+
+
+def test_an_aside_the_user_typed_is_kept():
+    text = '你回复里那个（对着 1070000001）是什么？'
+    assert strip_context_labels('（对着 1070000001）是我标的对象。', user_text=text) == '（对着 1070000001）是我标的对象。'
 
 
 def test_streaming_preview_hides_copied_labels():
@@ -113,3 +131,24 @@ async def test_a_label_stored_earlier_does_not_reach_the_next_prompt(service):
     await chat.respond('web:default', 'owner', '那你说说')
     prompt = '\n'.join(str(message['content']) for message in model.calls[-1][0])
     assert '哈？我思考能力怎么就不行了' in prompt and '【接收】' not in prompt
+
+
+@pytest.mark.anyio
+async def test_a_merged_group_round_is_told_not_to_write_asides_or_qq_numbers(service):
+    store, _, chat = service
+    scope = store.upsert_scope({'id': 'qq:group:202'})
+    text = lambda group: '\n'.join(str(m['content']) for m in chat._context(
+        scope, '42', '在吗', [], [], [], 'current', {}, history=[], group_request=group))
+    merged = text({'originals': []})
+    assert '不要写“（对着某人）”这类括号说明' in merged and '不要写出任何人的QQ号' in merged
+    assert '（对着某人）' not in text(None)
+
+
+@pytest.mark.anyio
+async def test_an_aside_stored_earlier_does_not_reach_the_next_prompt(service):
+    store, model, chat = service
+    question = store.add_message('web:default', 'owner', 'user', '你燃尽了吗')
+    store.add_message('web:default', 'assistant', 'assistant', '（对着 1070000001）谁燃尽了啊！', source_ids=[question['id']])
+    await chat.respond('web:default', 'owner', '那你说说')
+    prompt = '\n'.join(str(message['content']) for message in model.calls[-1][0])
+    assert '谁燃尽了啊！' in prompt and '对着' not in prompt and '1070000001' not in prompt

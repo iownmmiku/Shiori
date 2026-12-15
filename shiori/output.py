@@ -105,14 +105,21 @@ _ECHOED_LABEL = (r'[【\[](?:历史消息(?:\s*[·・]|（)|当前请求人|说�
                  r'[^【】\[\]\n]{0,200}[】\]]')
 # Shortened copies such as 【接收】 or 【回复】 only count at the start of a line.
 _BARE_LABEL = r'【(?:接收|发送|录入|回复)[^【】\n]{0,12}】'
-_LABEL_LINE = re.compile(r'(?m)^[ \t]*(?:' + _ECHOED_LABEL + '|' + _BARE_LABEL + r')[ \t]*(?:\r?\n)?')
+# A stage direction saying whom a part is for, such as （对着 1070024323） or
+# （对着斑鸠，语气软了一点）: a model answering several members in one reply
+# wrote one before each part, with the QQ numbers from the history labels,
+# in a group on 2026-12-15, and copied its own earlier reply three minutes
+# later. Only at a line start; asides about anything else, like （叹气）, stay.
+_ADDRESS_ASIDE = r'[（(][ \t]*(?:对着|朝着|冲着|对[ \t]*@|对[ \t]*\d{5,12})[^（）()\n]{0,60}[）)]'
+_LABEL_LINE = re.compile(r'(?m)^[ \t]*(?:' + _ECHOED_LABEL + '|' + _BARE_LABEL + '|' + _ADDRESS_ASIDE + r')[ \t]*(?:\r?\n)?')
 _LABEL_ANYWHERE = re.compile(_ECHOED_LABEL)
 
 
 def strip_context_labels(text, *, user_text='', line_start=True):
     """Remove copies of the context's own labels from a model reply, before
-    storage and pacing. A label the user typed themselves is kept, and so are
-    code, links and URLs."""
+    storage and pacing, and asides at a line start that say whom a part is
+    for. A label the user typed themselves is kept, and so are code, links
+    and URLs."""
     def remove(match):
         return match.group() if match.group().strip() in user_text else ''
 
