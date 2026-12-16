@@ -701,7 +701,7 @@ def test_the_tool_is_offered_only_where_a_picture_can_be_sent(make_chat):
     store, config, chat, _ = make_chat(Model())
     tool = offered(chat._request_tools(store.get_scope(PRIVATE), '303', '画只猫', {}))
     assert tool['parameters']['required'] == ['prompt'] and 'use_reference' not in tool['parameters']['properties']
-    assert '按你自己的意愿决定' in tool['description']
+    assert '内容也合适时就调用' in tool['description'] and '不画性感、暴露或挑逗的图' in tool['description']
     with_picture = offered(chat._request_tools(store.get_scope(PRIVATE), '303', '改一下', {'_turn_images': [data_url(png())]}))
     assert 'use_reference' in with_picture['parameters']['properties']
     assert offered(chat._extension_tools(store.get_scope('web:default'), 'owner', {})) is None
@@ -781,7 +781,7 @@ async def test_a_picture_that_failed_is_announced_as_not_drawn(make_chat):
 async def test_a_content_policy_refusal_is_named_and_remembered(make_chat):
     # On the server six refusals read “HTTP 400，请检查接口地址和参数”, and she kept asking again.
     refusal = {'error': {'message': '非常抱歉，生成的图片可能违反了我们的内容政策。如果你认为此判断有误，请重试或修改提示语。'}}
-    model = Remembering(answer('好吧。', [draw(prompt='a swimsuit picture', self_portrait=True)]), answer('画不了。'))
+    model = Remembering(answer('好吧。', [draw(prompt='a selfie in the park', self_portrait=True)]), answer('画不了。'))
     store, config, chat, _ = make_chat(model, handler=lambda request: httpx.Response(400, json=refusal))
     segments = await over_qq(store, config, chat, '来一张')
     assert segments[-1]['data']['text'] == '这张图没画出来（被生图服务的内容政策拒绝了），次数已经退回。'
@@ -1017,16 +1017,116 @@ async def test_a_failed_picture_is_reported_briefly_and_refunded(make_chat):
     assert chat.imagegen.remaining('qq:303') == 3
 
 
-@pytest.mark.anyio
-async def test_a_merged_group_turn_does_not_draw(make_chat):
-    model = Model(answer('一起聊。'))
-    store, config, chat, _ = make_chat(model)
+def merged_round(store, members):
+    """Messages of several members, answered together in one group turn."""
     entries = []
-    for user, text in (('303', '画只猫'), ('505', '我也要')):
-        message = store.add_message(GROUP, user, 'user', text)
+    for user, text, extra in members:
+        message = store.add_message(GROUP, user, 'user', text, **extra)
         entries.append({'message': message, 'text': text, 'images': []})
-    await chat.respond_group(GROUP, entries)
-    assert not offered(model.seen[0]['tools'])
+    return entries, [entry['message']['id'][:8] for entry in entries]
+
+
+def outcomes(result):
+    return [action['ok'] for action in result['actions'] if action['tool'] == 'generate_image']
+
+
+@pytest.mark.anyio
+async def test_a_merged_group_turn_draws_for_the_member_whose_message_it_names(make_chat):
+    model = Model()
+    store, config, chat, _ = make_chat(model)
+    entries, ids = merged_round(store, [('303', '在聊什么', {}), ('505', '给我画只猫', {})])
+    model.turns.append(answer('画就画。', [draw(prompt='an orange cat', for_message=ids[1])]))
+    result = await chat.respond_group(GROUP, entries)
+    tool = offered(model.seen[0]['tools'])
+    assert tool['parameters']['properties']['for_message']['enum'] == ids
+    assert 'for_message' in tool['parameters']['required'] and 'use_reference' not in tool['parameters']['properties']
+    assert tool_named(model.seen[0]['tools'], 'change_outfit') is None
+    assert '使用要填写消息编号的工具' in model.seen[0]['turn'] or any(
+        '使用要填写消息编号的工具' in str(message.get('content')) for message in model.seen[0]['messages'])
+    assert outcomes(result) == [True], result['actions']
+    assert chat.imagegen.remaining('qq:505') == 2 and chat.imagegen.remaining('qq:303') == 3
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('arguments', [{'for_message': 'ffffffff'}, {}])
+async def test_a_merged_group_turn_draws_only_for_a_message_in_it(make_chat, arguments):
+    model = Model(answer('', [draw(prompt='a cat', **arguments)]), answer('嗯。'))
+    store, config, chat, recorder = make_chat(model)
+    entries, _ = merged_round(store, [('303', '画只猫', {}), ('505', '我也要', {})])
+    result = await chat.respond_group(GROUP, entries)
+    assert outcomes(result) == [False] and not recorder.requests
+    assert chat.imagegen.remaining('qq:303') == 3 and chat.imagegen.remaining('qq:505') == 3
+
+
+@pytest.mark.anyio
+async def test_a_merged_group_turn_never_draws_with_administrator_rights(make_chat):
+    model = Model()
+    store, config, chat, _ = make_chat(model, daily_per_user=0)
+
+    class Access:
+        def valid_identity(self, identity):
+            return isinstance(identity, dict)
+
+        def is_admin(self, identity):
+            return isinstance(identity, dict) and identity.get('account_id') == '505'
+    chat.access = Access()
+    # 505 is an administrator, but which message a picture is for is the model's choice.
+    entries, ids = merged_round(store, [('303', '画只猫', {}), ('505', '在呢', {'trusted_identity': {'account_id': '505'}})])
+    model.turns += [answer('', [draw(prompt='a cat', for_message=ids[1])]), answer('嗯。')]
+    result = await chat.respond_group(GROUP, entries)
+    actions = [action for action in result['actions'] if action['tool'] == 'generate_image']
+    assert [action['ok'] for action in actions] == [False] and '只对管理员开放' in actions[0]['error']
+
+
+@pytest.mark.anyio
+async def test_she_does_not_draw_herself_in_revealing_clothes(make_chat):
+    model = Model(answer('', [draw(prompt='a selfie', self_portrait=True, outfit='lingerie')]), answer('这个不拍。'))
+    store, config, chat, recorder = make_chat(model)
+    segments = await over_qq(store, config, chat, '拍张照')
+    assert [segment['type'] for segment in segments] == ['text'] and not recorder.requests
+    assert chat.imagegen.remaining('qq:303') == 3
+    told = '\n'.join(str(message.get('content')) for message in model.seen[-1]['messages'])
+    assert '不画性感、暴露或挑逗的图' in told
+
+
+@pytest.mark.anyio
+async def test_she_does_not_change_into_revealing_clothes(make_chat):
+    model = Model(answer('', [call('change_outfit', outfit='泳装')]), answer('不换。'))
+    store, config, chat, _ = make_chat(model)
+    await over_qq(store, config, chat, '换衣服')
+    assert not chat.imagegen.current_outfit(PRIVATE, 'default')
+
+
+@pytest.mark.anyio
+async def test_a_revealing_outfit_remembered_earlier_is_forgotten(make_chat):
+    model = Model(answer('拍好了就发。', [draw(prompt='a selfie by the window', self_portrait=True)]))
+    store, config, chat, recorder = make_chat(model, personas={'default': LOOK})
+    chat.imagegen.set_outfit(PRIVATE, 'default', 'sexy dress')       # remembered before the limit existed
+    tool = tool_named(chat._request_tools(store.get_scope(PRIVATE), '303', '', {}), 'generate_image')
+    assert 'sexy' not in tool['parameters']['properties']['outfit']['description']
+    segments = await over_qq(store, config, chat, '拍一张')
+    assert [segment['type'] for segment in segments] == ['text', 'image']
+    prompt = json.loads(recorder.requests[-1].content)['prompt']
+    assert 'sexy' not in prompt and 'white sailor school uniform' in prompt
+    assert not chat.imagegen.current_outfit(PRIVATE, 'default')
+
+
+def test_the_limit_names_only_revealing_or_suggestive_pictures():
+    from shiori.extensions.imagegen.main import check_look
+    for text in ('white sailor school uniform', 'pink pajamas', '黑色短裙', '露出笑容', '青涩的表情', '鱼眼透视', 'embrace'):
+        check_look(text)
+    for text in ('sexy', 'Lingerie', 'a white bra', '比基尼', '泳装'):
+        with pytest.raises(ValueError, match='不画性感'):
+            check_look(text)
+
+
+@pytest.mark.anyio
+async def test_the_limit_holds_without_the_self_portrait_flag(make_chat):
+    model = Model(answer('', [draw(prompt='bikini')]), answer('这个不画。'))
+    store, config, chat, recorder = make_chat(model)
+    segments = await over_qq(store, config, chat, '画一张')
+    assert [segment['type'] for segment in segments] == ['text'] and not recorder.requests
+    assert chat.imagegen.remaining('qq:303') == 3
 
 
 def test_only_successful_actions_hand_back_work():

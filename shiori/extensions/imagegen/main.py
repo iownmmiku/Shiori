@@ -1,7 +1,11 @@
 """Entry point of the bundled image generation extension.
 
-In QQ chats the chat model gets generate_image. The persona decides whether
-to draw; the tool only reserves the picture, and the host runs `deliver`
+In QQ chats the chat model gets generate_image, also when several members'
+messages are answered together: the call then names the message the picture
+is for and is counted for its sender. Asked for a suitable picture she draws
+it; she never draws revealing or suggestive pictures, of herself or anyone,
+whether or not the model marks the picture as a self portrait. The tool
+only reserves the picture, and the host runs `deliver`
 after the text reply went out (or `cancel`, which gives the count back, when
 it did not). change_outfit remembers what she changed into without a
 picture; both tools take effect only once the reply went out. When someone
@@ -10,19 +14,35 @@ she knows herself in them.
 """
 import asyncio
 import inspect
+import re
 
 from shiori.extension_host import ToolResult
 from .engine import (ASPECTS, MAX_OUTFIT, MAX_PROMPT, MAX_UPLOAD_BYTES, ImageGen, ImageGenError, chat_reason,
                      clean_outfit, decode_data_url)
 
 HINT = ('你会画画和拍照，可以用 generate_image 生成图片，图要几十秒才画好，会在文字之后单独发出。'
-        '对方请你画画、拍照、自拍或改图时，按你的性格和意愿决定。'
+        '对方请你画画、拍照、自拍或改图，内容也合适时，就现在调用它画，嘴上可以抱怨或傲娇，但要真调用；'
+        '只有内容不合适时才拒绝，并直说不发。几个人的消息一起回复时也能画，填上要图那个人的消息编号。'
+        '不画性感、暴露或挑逗的图（比如内衣、泳装、性感装），画你自己时也一样，有人这样要求就拒绝，可以换成平常的衣服。'
         '只有在这次回复里调用 generate_image 才会发图，不能稍后补发或转到私聊发。'
-        '愿意就现在调用，嘴上可以抱怨，但要真调用；不愿意就直说不发。'
         '不要答应等会儿发、待会发、换完再发或私下发。之前答应过稍后发，对方还在等，这次就调用或明确说不发。'
         '不要只用文字描述画面假装已经发了图，'
         '调用后也不要说图已经画好或描述成品。'
         '对方让你换衣服时，按你的意愿决定：要拍照就在 generate_image 里填 outfit；只换衣服不拍照就调用 change_outfit。')
+
+
+# What she does not draw, herself or anyone: a picture description or an
+# outfit naming it is refused before anything is queued or counted.
+REVEALING = re.compile(
+    r'sexy|seductiv|sensual|provocativ|lingerie|underwear|\bbras?\b|panties|bikini|swim ?suit|swimwear|nude|naked|'
+    r'topless|see-?through|cleavage|revealing|erotic|lewd|nsfw|fetish|'
+    r'性感|色气|魅惑|诱惑|挑逗|内衣|胸罩|内裤|比基尼|泳装|泳衣|裸|暴露|情趣|色情', re.I)
+REVEALING_REFUSAL = '不画性感、暴露或挑逗的图，画你自己时也一样，可以换成平常的样子'
+
+
+def check_look(*texts):
+    if any(REVEALING.search(text or '') for text in texts):
+        raise ValueError(REVEALING_REFUSAL)
 
 
 def wearing_text(wearing, default):
@@ -48,7 +68,8 @@ def tool_schema(reference=False, wearing='', default=''):
     return {'type': 'function', 'function': {
         'name': 'generate_image',
         'description': '画一张图或拍一张照片，图要几十秒才画好，会在文字回复之后单独发出。'
-                       '对方请你画画、拍照、自拍、发照片或改图时，按你自己的意愿决定画不画；愿意才调用，对方没要求时不要主动画。'
+                       '对方请你画画、拍照、自拍、发照片或改图，内容也合适时就调用；只有内容不合适时才拒绝，对方没要求时不要主动画。'
+                       '不画性感、暴露或挑逗的图，画你自己时也一样。'
                        '只有在这次回复里调用 generate_image 才会发图，不能补发或私发，不要答应等会儿发或私下发。',
         'parameters': {'type': 'object', 'properties': properties, 'required': ['prompt'], 'additionalProperties': False}}}
 
@@ -78,16 +99,26 @@ def setup(ext):
     ext.state['engine'] = engine
 
     def offered(turn):
-        # A picture is charged to one member, so merged group turns never get it.
-        return not turn.group and engine.available(turn.scope_id)
+        # In a merged group turn the host adds which member's message it is for and counts it for them.
+        return engine.available(turn.scope_id)
+
+    def worn(scope_id, persona_id):
+        """What she changed into in this chat. One that breaks the limit on
+        what she draws (remembered before it existed) is forgotten: back to her default."""
+        outfit = engine.current_outfit(scope_id, persona_id)
+        if outfit and REVEALING.search(outfit):
+            engine.set_outfit(scope_id, persona_id, '')
+            return ''
+        return outfit
 
     def clothes(turn):
-        return engine.current_outfit(turn.scope_id, turn.persona_id), engine.appearance(turn.persona_id).get('outfit', '')
+        return worn(turn.scope_id, turn.persona_id), engine.appearance(turn.persona_id).get('outfit', '')
 
     def schema(turn):
         if not offered(turn):
             return None
-        return tool_schema(bool(turn.images) and engine.reference_supported(), *clothes(turn))
+        # A merged group turn mixes several members' pictures, so it draws without a reference.
+        return tool_schema(bool(turn.images) and not turn.group and engine.reference_supported(), *clothes(turn))
 
     def handler(call):
         try:
@@ -97,6 +128,8 @@ def setup(ext):
                 if not references:
                     raise ValueError('这条消息里没有可用的参考图，请对方重新发送图片')
             outfit = clean_outfit(call.args.get('outfit', ''))
+            worn(call.scope_id, call.persona_id)       # a self portrait without an outfit wears this one
+            check_look(outfit, call.args['prompt'])
             job = engine.queue(call.scope_id, call.user_key, admin=call.admin, persona_id=call.persona_id,
                                prompt=call.args['prompt'], aspect=call.args.get('aspect', 'square'),
                                self_portrait=call.args.get('self_portrait') is True, references=references, outfit=outfit)
@@ -132,7 +165,7 @@ def setup(ext):
                                + (f'对方今天还能再画 {remaining} 张。' if remaining is not None else '')},
             after_reply=deliver, cancel=lambda: engine.discard(job['id']))
 
-    ext.tool('generate_image', schema, handler, hint=HINT, queued=True)
+    ext.tool('generate_image', schema, handler, hint=HINT, queued=True, merged=True)
 
     def change_schema(turn):
         return outfit_schema(*clothes(turn)) if offered(turn) else None
@@ -142,6 +175,7 @@ def setup(ext):
         outfit = '' if back else clean_outfit(call.args.get('outfit', ''))
         if not back and not outfit:
             raise ValueError('请填写换上的衣服，或者把 back_to_default 设为 true')
+        check_look(outfit)
         default = engine.appearance(call.persona_id).get('outfit', '')
 
         async def remember(send):
@@ -163,7 +197,7 @@ def setup(ext):
         look = engine.appearance(turn.persona_id)
         # Only what the user's own pictures leave of the request's limit (older hosts allow 3).
         pictures = engine.self_images(turn.persona_id)[:max(0, min(3, getattr(turn, 'room', 3)))]
-        wearing = engine.current_outfit(turn.scope_id, turn.persona_id) or look.get('outfit', '')
+        wearing = worn(turn.scope_id, turn.persona_id) or look.get('outfit', '')
         facts = [f'外貌：{look["prompt"]}' if look.get('prompt') else '',
                  f'现在穿着：{wearing}' if wearing else '']
         facts = '；'.join(fact for fact in facts if fact)

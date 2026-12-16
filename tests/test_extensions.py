@@ -191,6 +191,22 @@ def test_settings_follow_the_manifest_and_secrets_stay_protected(make_host):
             host.set_config('hello', values)
 
 
+def test_a_merged_group_turn_gets_only_tools_that_name_the_members_message(make_host):
+    group = 'qq:group:404'
+    host, _, _ = make_host()
+    host.set_enabled('hello', True, confirm=True)
+    names = lambda turn: [item['function']['name'] for item in host.tool_schemas(turn)]
+    assert names(Turn(group, '303', group=True, messages=('aaaa1111', 'bbbb2222'))) == []
+    merged, _, _ = make_host('merged', main=MAIN.replace("queued=True)", "queued=True, merged=True)"))
+    merged.set_enabled('hello', True, confirm=True)
+    assert [item['function']['name'] for item in merged.tool_schemas(Turn(group, '303', group=True))] == []
+    wave = merged.tool_schemas(Turn(group, '303', group=True, messages=('aaaa1111', 'bbbb2222')))[0]['function']
+    assert wave['parameters']['properties']['for_message']['enum'] == ['aaaa1111', 'bbbb2222']
+    assert wave['parameters']['required'] == ['to', 'for_message']
+    alone = merged.tool_schemas(Turn(group, '303'))[0]['function']
+    assert 'for_message' not in alone['parameters']['properties']
+
+
 @pytest.mark.anyio
 async def test_tools_hand_back_work_that_runs_after_the_reply_or_is_cancelled(make_host):
     host, _, _ = make_host()

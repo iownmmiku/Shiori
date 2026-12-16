@@ -74,6 +74,7 @@ class Turn:
     images: tuple = ()           # data:image URLs the user attached to this turn
     group: bool = False          # several members' messages answered together
     room: int = MAX_CONTEXT_IMAGES   # pictures turn_context may still add under the request's limit
+    messages: tuple = ()         # in a merged group turn, the 8-character ids of the members' messages
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,23 @@ class ToolProvider:
     handler: Callable
     hint: str = ''
     queued: bool = False
+    merged: bool = False
+
+
+# The argument a tool offered in a merged group turn gets: which member's
+# message the call is for. The host runs the call as that member.
+FOR_MESSAGE = 'for_message'
+
+
+def _for_message(schema, ids):
+    schema = copy.deepcopy(schema)
+    parameters = schema['function'].setdefault('parameters', {'type': 'object', 'properties': {}})
+    parameters.setdefault('properties', {})[FOR_MESSAGE] = {
+        'type': 'string', 'enum': list(ids),
+        'description': '本轮合并了几位成员的消息。填这次是为哪条消息做的：那条消息标签里“消息”后面的 8 位编号。'
+                       '次数按那条消息的发送人算，不按管理员身份。'}
+    parameters['required'] = [*(item for item in parameters.get('required', []) if item != FOR_MESSAGE), FOR_MESSAGE]
+    return schema
 
 
 @dataclass
@@ -295,7 +313,7 @@ class ExtensionContext:
         """Current settings from the manifest's config, with defaults filled in."""
         return self._host.config_values(self.id)
 
-    def tool(self, name, schema, handler, *, hint='', queued=False):
+    def tool(self, name, schema, handler, *, hint='', queued=False, merged=False):
         """Offer the chat model a tool.
 
         `schema(turn)` returns the function schema for this turn, or None to
@@ -303,7 +321,10 @@ class ExtensionContext:
         ToolResult. `hint` is added to the system prompt when the tool is
         offered. A `queued` tool only reserves work for after the reply, so a
         turn that used nothing else may fail or start over like one without
-        tools."""
+        tools. A `merged` tool is also offered when several members' messages
+        are answered together: it then gets a required `for_message` argument
+        naming one of those messages, and runs as that message's sender,
+        never with administrator rights."""
         if (not isinstance(name, str) or not TOOL_PATTERN.fullmatch(name) or name in self._host.reserved
                 or name.startswith('mcp_')):
             raise ExtensionError(f'工具名「{name}」无效或与内置工具重名')
@@ -312,7 +333,8 @@ class ExtensionContext:
             raise ExtensionError(f'工具名「{name}」已被扩展「{owner}」使用')
         if not callable(schema) or not callable(handler):
             raise ExtensionError('工具的 schema 和 handler 须为函数')
-        self._record.tools[name] = ToolProvider(self.id, name, schema, handler, _text(hint, '工具提示', 600), bool(queued))
+        self._record.tools[name] = ToolProvider(self.id, name, schema, handler, _text(hint, '工具提示', 600), bool(queued),
+                                                bool(merged))
 
     def api(self, method, path, handler):
         """Serve `handler(request)` at /api/extensions/<id>/api/<path>."""
@@ -589,6 +611,8 @@ class ExtensionHost:
         """The extension tools offered in this turn, in a stable order."""
         schemas = []
         for provider in self._providers():
+            if turn.group and not (provider.merged and turn.messages):
+                continue
             try:
                 schema = provider.schema(turn)
             except Exception as exc:
@@ -598,7 +622,7 @@ class ExtensionHost:
                 if not isinstance(schema, dict) or (schema.get('function') or {}).get('name') != provider.name:
                     self._event_error('扩展工具定义的名字不一致，本轮不提供', ExtensionError(provider.name), extension=provider.extension)
                     continue
-                schemas.append(schema)
+                schemas.append(_for_message(schema, turn.messages) if turn.group else schema)
         return schemas
 
     def hints(self, names):
