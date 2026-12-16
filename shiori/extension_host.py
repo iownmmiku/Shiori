@@ -8,7 +8,9 @@ into the service and has the same permissions as Shiori itself. It can
 - register management APIs under /api/extensions/<id>/api/<path>, behind the
   console's normal sign-in;
 - ship pages that the console embeds (/extensions/<id>/pages/<page>/...);
-- declare settings in its manifest, which the console turns into a form.
+- declare settings in its manifest, which the console turns into a form;
+- hear QQ notices (a poke, for example) and act on the QQ connection
+  through `ext.qq` (onebot.QQHandle) when Shiori is connected through OneBot.
 
 Bundled extensions live in shiori/extensions. Others are folders in
 <data>/extensions; they stay off until the owner confirms them, and a folder
@@ -78,6 +80,18 @@ class Turn:
 
 
 @dataclass(frozen=True)
+class Notice:
+    """A QQ notice the connector reported (OneBot post_type=notice) in a chat
+    she may talk in. `kind` is notice_type, with '/' and sub_type when there is
+    one (a poke is 'notify/poke'); `data` is a copy of the whole notice."""
+    scope_id: str                # qq:group:<group> or qq:private:<member>
+    user_id: str                 # the member it is about
+    self_id: str                 # her own QQ account
+    kind: str
+    data: dict
+
+
+@dataclass(frozen=True)
 class ToolCall:
     scope_id: str
     user_id: str
@@ -141,6 +155,7 @@ class Record:
     apis: dict = field(default_factory=dict)
     unload: list = field(default_factory=list)
     turn_context: list = field(default_factory=list)
+    notices: list = field(default_factory=list)
 
 
 # ---------- manifest ----------
@@ -357,6 +372,20 @@ class ExtensionContext:
             raise ExtensionError('turn_context 须为函数')
         self._record.turn_context.append(function)
 
+    def on_notice(self, function):
+        """`function(notice)` (may be async) hears each QQ notice (Notice) in a
+        chat she may talk in. Answer through `ext.qq`."""
+        if not callable(function):
+            raise ExtensionError('on_notice 须为函数')
+        self._record.notices.append(function)
+
+    @property
+    def qq(self):
+        """The QQ connection through OneBot (onebot.QQHandle), or None when
+        Shiori is not connected that way."""
+        handle = self._host.qq
+        return handle.bound(self.id) if handle is not None else None
+
     def personas(self):
         try:
             return [{'id': item['id'], 'name': item.get('name') or item['id']} for item in self.store.list_personas()]
@@ -383,6 +412,7 @@ class ExtensionHost:
         self.reserved = frozenset(reserved)
         self.state_path = self.data_dir / 'extensions.json'
         self.records = {}
+        self.qq = None           # set by the OneBot bridge (onebot.QQHandle)
         self._jobs = {}
         self._lock = threading.RLock()
         self._state = self._load_state()
@@ -475,6 +505,7 @@ class ExtensionHost:
 
     def _load(self, record):
         record.tools, record.apis, record.unload, record.error = {}, {}, [], ''
+        record.turn_context, record.notices = [], []
         record.context = ExtensionContext(self, record)
         try:
             module = self._import(record)
@@ -487,6 +518,7 @@ class ExtensionHost:
             record.loaded = True
         except Exception as exc:
             record.tools, record.apis, record.loaded = {}, {}, False
+            record.turn_context, record.notices = [], []
             record.error = f'加载失败：{type(exc).__name__}: {str(exc)[:200]}'
             self._event_error(f'扩展「{record.manifest["name"]}」加载失败', exc, extension=record.id)
 
@@ -503,6 +535,7 @@ class ExtensionHost:
                 if job['extension'] == record.id:
                     self._discard(key)
         record.tools, record.apis, record.unload, record.loaded = {}, {}, [], False
+        record.turn_context, record.notices = [], []
 
     def set_enabled(self, extension_id, enabled, *, confirm=False):
         with self._lock:
@@ -655,6 +688,24 @@ class ExtensionHost:
                 if turn.images:
                     images.extend(pictures[:max(0, min(MAX_CONTEXT_IMAGES, turn.room) - len(images))])
         return texts, images
+
+    def hears_notices(self):
+        return any(record.loaded and record.notices for record in list(self.records.values()))
+
+    async def notify(self, notice):
+        """Hand a QQ notice to the enabled extensions that listen for one."""
+        for record in list(self.records.values()):
+            if not record.loaded:
+                continue
+            for function in list(record.notices):
+                try:
+                    result = function(notice)
+                    if inspect.isawaitable(result):
+                        await result
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._event_error('扩展处理 QQ 通知时出错', exc, extension=record.id, notice=notice.kind)
 
     async def call_tool(self, name, call):
         """Run an extension tool; returns what the model sees."""

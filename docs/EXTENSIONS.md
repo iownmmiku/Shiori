@@ -94,15 +94,17 @@ def setup(ext):
 | `ext.store`、`ext.settings` | Shiori 的数据和设置对象，例如 `ext.store.add_event(...)` 写运行日志 |
 | `ext.personas()` | 人格列表 `[{id, name}]` |
 | `ext.state` | 扩展自己用的字典 |
-| `ext.tool(name, schema, handler, hint='', queued=False)` | 给聊天模型加工具 |
+| `ext.tool(name, schema, handler, hint='', queued=False, merged=False)` | 给聊天模型加工具 |
 | `ext.api(method, path, handler)` | 注册接口 |
 | `ext.on_unload(fn)` | 扩展停用或 Shiori 退出时调用 |
 | `ext.turn_context(fn)` | 给每轮聊天补充说明和图片，见下文 |
+| `ext.on_notice(fn)` | 收到 QQ 通知（比如戳一戳）时调用，见下文 |
+| `ext.qq` | 通过 OneBot 接入 QQ 时的 QQ 连接，见下文；没有这种接入时为 None |
 
 ### 工具
 
 - 工具名不能和内置工具重名，不能以 `mcp_` 开头，也不能和其他扩展的工具重名。
-- `schema(turn)` 每轮调用一次。`turn` 有 `scope_id`、`user_id`、`persona_id`、`images`（对方这一轮发的图片，`data:image/...` 地址）、`group`。会话关闭“允许使用工具”、模型不支持工具，或多人合并成一轮的群回复时，扩展工具一律不提供。
+- `schema(turn)` 每轮调用一次。`turn` 有 `scope_id`、`user_id`、`persona_id`、`images`（对方这一轮发的图片，`data:image/...` 地址）、`group`。会话关闭“允许使用工具”或模型不支持工具时，扩展工具一律不提供。几位成员的消息合并成一轮回复时（`turn.group` 为真），只提供注册时写了 `merged=True` 的工具：它会多一个必填参数 `for_message`，由模型填这次是为本轮哪条消息做的，`call.user_id` 就是那条消息的发送人，`call.admin` 一律为假，也不带图片。
 - `handler(call)` 可以是普通函数或 `async`。`call` 有 `scope_id`、`user_id`、`user_key`（如 `qq:12345`）、`persona_id`、`args`（已按 schema 校验）、`admin`、`images`。返回 dict 就直接交给模型；抛出 `ValueError` 时，消息会作为工具错误告诉模型。
 - 返回 `ToolResult(output, after_reply=..., cancel=...)` 时，`after_reply(send)` 在文字回复送达后运行，`send.image(bytes, description='')` 发一张图片（`description` 用一句话写图里是什么，发出后会告诉聊天模型“这条回复之后发了这张图”，之后对方说起这张图她才接得上；0.2.4-beta.9 起支持），答应的图没画出来时调用 `send.image_failed(description, reason)`（不发消息，只告诉之后的回合“这张没画出来”和原因，免得她假装发了或反复重试；0.2.4-beta.10 起有，用前先检查有没有这个方法），`send.text(str)` 发一条短文字（最多 1000 字），都返回是否确认送达。回复没有发出（被打断、平台拒收、模型没写出文字）时改为调用 `cancel()`，用来退回预留的次数等；10 分钟内没有发出的也会取消。后来的消息不会取消已经开始的 `after_reply`。
 - `queued=True` 表示工具本身只是预留、真正的效果在回复之后：如果一轮只调用了这类工具，回复失败时可以像没用工具一样重试，不会把工具记录当成回复发出去。
@@ -117,6 +119,26 @@ def setup(ext):
 - 返回格式不对或者抛出异常时，这一轮不加任何东西，错误写进运行日志。
 
 自带的生图扩展用它在对方发图时附上人格的外貌和参考图，让角色认得出图里的自己。较旧的 Shiori 没有这个方法，扩展可以先用 `hasattr(ext, 'turn_context')` 判断。
+
+### QQ 通知和 QQ 连接
+
+`ext.on_notice(fn)` 注册的 `fn(notice)`（普通函数或 `async`）在 OneBot 连接器报来通知（`post_type` 为 `notice`）时调用，只限她能说话的群和私聊（接入开着、会话没停用、不在黑名单里）。`notice` 有：
+
+- `scope_id`：`qq:group:群号`，或者 `qq:private:QQ号`（没有群号的通知）；
+- `user_id`：通知说的那个人；`self_id`：她自己的 QQ 号；
+- `kind`：`notice_type`，有 `sub_type` 时接上 `/` 和它，比如戳一戳是 `notify/poke`；
+- `data`：整条通知的副本。
+
+Shiori 自己不处理任何通知。抛出的异常写进运行日志，不影响其他扩展。
+
+`ext.qq` 是 QQ 连接，只能用在她能说话的会话里：
+
+- `await ext.qq.action(scope_id, action, params, timeout=4.0)`：发一个 OneBot 动作，返回连接器的整条回答；没有连接、超时（0.5—15 秒）或者会话不允许时返回 None。
+- `await ext.qq.name(scope_id, user_id)`：这个人在会话里叫什么：先看存下的消息，再问连接器，都没有就是 QQ 号。
+- `await ext.qq.deliver(scope_id, user_id, text, mention=True)`：把一条文字当作这个人发的消息交给正常的回复流程（最多 500 字）。`mention=True` 时按被 @ 处理，会话的“被 @ 时直接回复”决定回不回；私聊照常回复。消息会带上 `from_extension`。
+- `ext.qq.self_id`：她自己的 QQ 号。
+
+自带的“戳一戳”扩展用这两样处理别人戳她和她戳别人。较旧的 Shiori 没有这些，扩展可以先用 `hasattr(ext, 'on_notice')` 判断。
 
 ### 接口
 

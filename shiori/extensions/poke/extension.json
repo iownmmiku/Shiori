@@ -1,0 +1,38 @@
+{
+  "id": "poke",
+  "name": "戳一戳",
+  "version": "1.0.0",
+  "author": "Shiori",
+  "description": "QQ 通过 NapCat 接入时可用（QQ 官方机器人没有戳一戳）。有人戳她时，她可以戳回去或用文字回应；打开“允许她主动戳人”后，回复时也可以在文字发出之后戳一下正在跟她说话的人。",
+  "entry": "main.py",
+  "default_enabled": false,
+  "config": {
+    "reply": {
+      "type": "select",
+      "title": "被戳一戳时",
+      "description": "戳回去：不经过 Planner、不调用模型，也不记进聊天记录。用文字回应：记成那个人发的一条“（戳了戳你）”，按被 @ 处理，会话的“被 @ 时直接回复”决定回不回。",
+      "options": [["poke", "戳回去（不调用模型）"], ["reply", "用文字回应（按被 @ 处理）"], ["off", "不回应"]],
+      "default": "poke"
+    },
+    "chance": {
+      "type": "int",
+      "title": "回应概率（%）",
+      "description": "同一个人 1 分钟内连戳只算第一下，一个会话 20 秒内最多回应一次，静默时段不回应；算数的那一下按这个概率决定回不回应。",
+      "default": 100,
+      "min": 1,
+      "max": 100
+    },
+    "tool": {
+      "type": "bool",
+      "title": "允许她主动戳人",
+      "description": "回复时可以在文字发出之后戳一下正在跟她说话的人。几个人的消息合并成一轮回复时不戳；会话还要允许使用工具。",
+      "default": false
+    },
+    "chats": {
+      "type": "text",
+      "title": "只在这些会话",
+      "description": "每行一个：群号，或 qq:group:群号、qq:private:QQ号。留空表示所有允许的 QQ 群和私聊。",
+      "default": ""
+    }
+  }
+}

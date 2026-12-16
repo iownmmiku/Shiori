@@ -86,6 +86,54 @@ def is_quiet(scope, now=None, *, settings=None):
     return start <= current < end if start < end else current >= start or current < end
 
 
+class QQHandle:
+    """What extensions may do with the QQ connection (ext.qq): send OneBot
+    actions in a chat she may talk in, look up what a member is called, and
+    hand a message into the normal reply flow. Extensions are trusted code;
+    the checks here keep them to chats she is allowed to talk in."""
+
+    def __init__(self, bridge, extension=''):
+        self._bridge, self._extension = bridge, extension
+
+    def bound(self, extension):
+        return QQHandle(self._bridge, extension)
+
+    @property
+    def self_id(self):
+        return self._bridge._self_id
+
+    def _open(self, scope_id, user_id=None):
+        bridge = self._bridge
+        return (isinstance(scope_id, str) and bridge._allowed(scope_id, user_id)
+                and scope_value(bridge.store.get_scope(scope_id), 'enabled', True))
+
+    async def action(self, scope_id, action, params, *, timeout=4.0):
+        """One OneBot action for this chat: the connector's whole answer, or None
+        when it gave none within `timeout` seconds (0.5-15), there is no
+        connection, or the chat is not one she may talk in."""
+        if not isinstance(action, str) or not re.fullmatch(r'[a-z_]{1,64}', action) or not isinstance(params, dict):
+            raise ValueError('OneBot 动作名或参数无效')
+        if not self._open(scope_id):
+            return None
+        return await self._bridge._action(action, params, max(.5, min(15.0, float(timeout))))
+
+    async def name(self, scope_id, user_id):
+        """What a member goes by in this chat: from their last stored message,
+        else from the connector, else the QQ number."""
+        return await self._bridge._member_name(scope_id, str(user_id))
+
+    async def deliver(self, scope_id, user_id, text, *, mention=True, wait=False):
+        """Hand `text` to the normal reply flow as a message from this member.
+        With `mention` it counts as an @ of her, so the chat's @ setting decides
+        whether she answers; a private chat is always answered as usual."""
+        user_id = str(user_id)
+        text = str(text or '').strip()[:500]
+        if not text or not user_id.isdigit() or not self._open(scope_id, user_id if ':private:' in scope_id else None):
+            return {'accepted': False, 'code': 'not_allowed'}
+        return await self._bridge._deliver(scope_id, user_id, text, mention=bool(mention), wait=wait,
+                                           extension=self._extension)
+
+
 class OneBotBridge:
     def __init__(self, store, settings, chat):
         self.store, self.settings, self.chat = store, settings, chat
@@ -113,6 +161,10 @@ class OneBotBridge:
         self._flow = ConversationFlow(store, settings, chat, self._emit, self._allowed, self._diagnostics.mark)
         self._flow.pace, self._flow.send_room = self._pace, self._send_room
         chat._onebot_image_resolver = self.resolve_images
+        # Extensions reach QQ through this (extension_host.ExtensionContext.qq).
+        host = getattr(chat, 'extensions', None)
+        if host is not None:
+            host.qq = QQHandle(self)
         if getattr(chat, 'character_schedule', None):
             from .schedule_delivery import ScheduleDelivery
             self._flow.schedule_delivery = ScheduleDelivery(self._flow, lambda: self.status().get('connected', False), prefix='qq:')
@@ -438,6 +490,9 @@ class OneBotBridge:
         message_times = ingress_times(payload.get('time'), received_at=self._last_event_at)
         if payload.get('self_id'):
             self._self_id = str(payload['self_id'])
+        if payload.get('post_type') == 'notice':
+            await self._notice(payload)
+            return
         if payload.get('post_type') != 'message':
             if payload.get('post_type') == 'meta_event' and payload.get('meta_event_type') == 'heartbeat':
                 self._diagnostics.heartbeat()
@@ -587,6 +642,70 @@ class OneBotBridge:
             self._diagnostics.mark('reply_failed', scope_id=scope_id, user_id=user_id, stage='failed')
             await self._failure_feedback(scope_id, metadata)
 
+    async def _notice(self, payload):
+        """Hand a QQ notice in a chat she may talk in to the extensions that
+        listen for one (a poke, for example). Shiori itself acts on none."""
+        host = getattr(self.chat, 'extensions', None)
+        if host is None or not host.hears_notices():
+            return
+        from .extension_host import Notice
+        self_id = str(payload.get('self_id') or self._self_id or '')
+        user_id, group = str(payload.get('user_id', '')), str(payload.get('group_id') or '')
+        if not self_id or not user_id.isdigit():
+            return
+        if group.isdigit() and group != '0':
+            scope_id = f'qq:group:{group}'
+            rejection = self._rejection(scope_id)
+        else:
+            scope_id = f'qq:private:{user_id}'
+            rejection = self._rejection(scope_id, user_id)
+        if rejection or not scope_value(self.store.get_scope(scope_id), 'enabled', True):
+            return
+        kind = str(payload.get('notice_type') or '')[:40]
+        if payload.get('sub_type'):
+            kind += '/' + str(payload['sub_type'])[:40]
+        try:
+            await host.notify(Notice(scope_id, user_id, self_id, kind, json.loads(json.dumps(payload, default=str))))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.store.add_exception('qq_error', 'QQ 通知处理失败', exc, scope_id=scope_id)
+
+    async def _member_name(self, scope_id, user_id):
+        """What a member goes by: from their last stored message in this chat,
+        else from the connector, else the QQ number."""
+        for message in reversed(self.store.list_messages(scope_id, limit=200)):
+            if message.get('role') == 'user' and str(message.get('user_id')) == user_id:
+                name = ' '.join(str((message.get('metadata') or {}).get('sender_name') or '').split())
+                if name:
+                    return name[:40]
+        parts = scope_id.split(':')
+        if len(parts) == 3 and parts[2].isdigit() and user_id.isdigit():
+            data = (await self._api('get_group_member_info', {'group_id': int(parts[2]), 'user_id': int(user_id)})
+                    if parts[1] == 'group' else await self._api('get_stranger_info', {'user_id': int(user_id)}))
+            if isinstance(data, dict):
+                name = ' '.join(str(data.get('card') or data.get('nickname') or '').split())
+                if name:
+                    return name[:40]
+        return user_id
+
+    async def _deliver(self, scope_id, user_id, text, *, mention, wait, extension=''):
+        """A message an extension hands in for a member (QQHandle.deliver)."""
+        self_id = self._self_id
+        identity = self.access.identity('onebot', user_id, self_id)
+        now = datetime.now(timezone.utc).isoformat()
+        metadata = {**ingress_times(None, received_at=now), 'platform': 'qq', 'onebot_self_id': self_id,
+                    'sender_name': await self._member_name(scope_id, user_id), 'at_bot': mention,
+                    'is_owner': self.access.is_admin(identity), 'is_admin': self.access.is_admin(identity),
+                    'trusted_identity': identity, 'images': [], 'mentioned_user_ids': [],
+                    'from_extension': extension or 'extension'}
+        if scope_id.startswith('qq:group:'):
+            metadata['group_id'] = scope_id.split(':')[2]
+        if not hasattr(self.chat, 'observe'):
+            return {'accepted': False, 'code': 'no_reply_flow'}
+        private = scope_id.startswith('qq:private:')
+        return await self._flow.handle(scope_id, user_id, text, [], metadata, direct=private or mention, wait=wait)
+
     async def _failure_feedback(self, scope_id, metadata):
         if not self._allowed(scope_id):
             return
@@ -633,6 +752,13 @@ class OneBotBridge:
 
     async def _api(self, action, params, timeout=4.0):
         """One read-only OneBot action: its data, or None when it fails or times out."""
+        result = await self._action(action, params, timeout)
+        if not isinstance(result, dict) or result.get('status') != 'ok' or result.get('retcode', 0) != 0:
+            return None
+        return result.get('data')
+
+    async def _action(self, action, params, timeout=4.0):
+        """One OneBot action: the connector's whole answer, or None when there was none."""
         socket = self._socket
         if socket is None:
             return None
@@ -652,9 +778,7 @@ class OneBotBridge:
             self._pending.pop(echo, None)
             if not future.done():
                 future.cancel()
-        if not isinstance(result, dict) or result.get('status') != 'ok' or result.get('retcode', 0) != 0:
-            return None
-        return result.get('data')
+        return result if isinstance(result, dict) else None
 
     async def _fetch_quote(self, platform_id):
         """Text of a quoted message the store does not have, asked from the connector.
