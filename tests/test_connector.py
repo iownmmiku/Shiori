@@ -180,15 +180,19 @@ async def test_echo_timeout_or_missing_send_receipt_never_delivered(store, ackno
 @pytest.mark.anyio
 async def test_reader_keeps_processing_echo_while_event_reply_waits(store):
     cfg, chat = Config(), Chat(store)
+    # A blocked reader never reads the acknowledgement, so the reply still
+    # times out; a busy test machine reading it late does not.
+    cfg.data['onebot']['action_timeout_seconds'] = 1
     bridge = OneBotBridge(store, cfg, chat)
     socket = Socket()
     reader = await connected(bridge, socket)
     try:
         await socket.incoming.put(event())
-        for _ in range(200):
-            if chat.calls and not bridge._events:
-                break
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5
+        while not (chat.calls and not bridge._events) and loop.time() < deadline:
             await asyncio.sleep(.001)
+        assert chat.calls and not bridge._events
         assert len(socket.sent) == 1
         assert not [e for e in store.list_events() if e['kind'] == 'qq_delivery']
         cfg.data['onebot']['adapter'] = 'official'

@@ -301,13 +301,15 @@ def test_filter_only_finish_stops_first_content_deadline_while_waiting_for_usage
     class DelayedTrailer(Chunks):
         async def __aiter__(self):
             yield frame({}, 'content_filter')
-            await asyncio.sleep(.07)
+            await asyncio.sleep(.8)
             yield trailer()
     stream = DelayedTrailer([])
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request:
             httpx.Response(200, headers={'content-type': 'text/event-stream'}, stream=stream))) as client:
-            response, ttft = await receive_chat(client, 'https://fixture.invalid/v1', {}, {}, first_token_seconds=.03)
+            # The deadline must outlast reading the first frame on a busy
+            # machine, and the trailer must arrive well after it.
+            response, ttft = await receive_chat(client, 'https://fixture.invalid/v1', {}, {}, first_token_seconds=.3)
             assert response.json()['choices'][0]['finish_reason'] == 'content_filter'
             assert response.json()['usage'] == USAGE and ttft is None
     asyncio.run(scenario())

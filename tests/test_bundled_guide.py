@@ -4,6 +4,7 @@ import re
 from urllib.parse import unquote, urlsplit
 
 from shiori import __version__
+from scripts.package_beta import is_test_build_of
 from scripts.sync_guide import render_guide
 
 
@@ -14,8 +15,10 @@ def test_bundled_guide_matches_current_canonical_guide_and_repository():
     source = (ROOT/'docs/USER_GUIDE.md').read_text('utf-8')
     bundled = (ROOT/'shiori/static/guide.md').read_text('utf-8')
     assert bundled == render_guide(source)
-    assert f'# Shiori {__version__} 使用指南' in source
-    assert f'shiori-{__version__}-Windows-Setup.exe' in bundled
+    # A test build keeps the guide of the release it was built from.
+    release = re.search(r'^# Shiori (\S+) 使用指南$', source, re.M).group(1)
+    assert __version__ == release or is_test_build_of(__version__, release)
+    assert f'shiori-{release}-Windows-Setup.exe' in bundled
     assert 'github.com/iownmmiku/mikubot' not in bundled
     for url in re.findall(r'\]\(([^\s)]+)\)', bundled):
         parsed = urlsplit(url)

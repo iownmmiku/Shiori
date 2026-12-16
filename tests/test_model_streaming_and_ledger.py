@@ -224,6 +224,36 @@ def test_opt_in_timeout_fallback_retains_cost_and_never_replays_tool_continuatio
     assert sum(bool(item.get('unconfirmed')) for item in store.list_usage())==1
 
 
+@pytest.mark.parametrize('fallback', [True, False])
+def test_a_reply_whose_first_token_stalls_moves_to_the_backup_only_when_the_entry_opts_in(setup_provider, monkeypatch, fallback):
+    provider, settings, store, transport = setup_provider
+    settings.update({'providers': [dict(PROVIDER_DEFAULTS, id=key, model=key, base_url=f'https://{key}.invalid/v1',
+        stream_mode='on', first_token_timeout_seconds=45, timeout_fallback=fallback) for key in ('a', 'b')],
+        'routing': {'chat': 'a', 'fallback': ['b']}})
+    waits = []
+    async def quick(*args, first_token_seconds, **kwargs):
+        waits.append(first_token_seconds)
+        return await receive_chat(*args, first_token_seconds=first_token_seconds / 900, **kwargs)
+    monkeypatch.setattr('shiori.provider.receive_chat', quick)
+    seen, stalled = [], Chunks([b': keepalive\n\n'] * 40, .01)
+    def handler(request):
+        seen.append(request.url.host)
+        if request.url.host == 'a.invalid':
+            return httpx.Response(200, headers={'content-type': 'text/event-stream'}, stream=stalled)
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'},
+                              stream=Chunks([sse({'content': '备用回答'}, 'stop') + b'data: [DONE]\n\n']))
+    transport(handler)
+    tools = [{'type': 'function', 'function': {'name': 'calculate'}}]
+    if fallback:
+        assert asyncio.run(provider.complete([{'role': 'user', 'content': 'hi'}], tools=tools))['content'] == '备用回答'
+        assert seen == ['a.invalid', 'b.invalid']
+    else:
+        with pytest.raises(ProviderTimeoutError):
+            asyncio.run(provider.complete([{'role': 'user', 'content': 'hi'}], tools=tools))
+        assert seen == ['a.invalid']
+    assert waits[0] == 45 and stalled.closed
+
+
 @pytest.mark.parametrize('failure', [httpx.ReadError, httpx.RemoteProtocolError])
 @pytest.mark.parametrize('fallback,continuation', [(True, False), (False, False), (True, True)])
 def test_hard_stream_disconnect_obeys_uncertain_fallback(setup_provider, failure, fallback, continuation):

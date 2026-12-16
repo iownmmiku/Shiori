@@ -10,9 +10,14 @@ import pytest
 from shiori import __version__
 from scripts.smoke_contract import effective_contract_version
 from scripts import package_source
+from scripts.package_beta import is_test_build_of, label
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# The last public release. A test build is that release's tree with only its
+# version labels changed (scripts/package_beta.py), so its documents and
+# packaged-app acceptance defaults still name the release.
+RELEASE = '0.2.8'
 
 
 def test_first_public_release_keeps_all_current_packaged_app_checks():
@@ -65,7 +70,7 @@ def test_actual_smoke_feature_guards_use_the_full_public_contract(name, version)
 
 
 def test_release_version_and_web_asset_cache_labels_match():
-    assert __version__ == '0.2.8'
+    assert __version__ == RELEASE or is_test_build_of(__version__, RELEASE)
     versions = re.findall(r'\?v=([^"&\s]+)', (ROOT / 'shiori/static/index.html').read_text('utf-8'))
     assert versions and set(versions) == {__version__}
 
@@ -107,4 +112,53 @@ def test_packaged_acceptance_defaults_target_the_public_release(name):
                and isinstance(node.func, ast.Attribute) and node.func.attr == 'add_argument'
                and any(isinstance(arg, ast.Constant) and arg.value == '--expect-version' for arg in node.args)]
     assert len(options) == 1
-    assert next(item.value.value for item in options[0].keywords if item.arg == 'default') == __version__
+    assert next(item.value.value for item in options[0].keywords if item.arg == 'default') == RELEASE
+
+
+@pytest.mark.parametrize('version, release, expected', [
+    ('0.2.9-beta.4', '0.2.8', True), ('0.3.0-beta.1', '0.2.8', True), ('1.0.0-beta.12', '0.2.8', True),
+    ('0.2.8-beta.1', '0.2.8', False), ('0.2.7-beta.1', '0.2.8', False), ('0.2.9', '0.2.8', False),
+    ('0.2.9-beta', '0.2.8', False), ('0.2.9-rc.1', '0.2.8', False), ('0.2.9-beta.1', '0.2.8-beta.3', False),
+])
+def test_a_test_build_is_a_numbered_beta_of_a_later_version(version, release, expected):
+    assert is_test_build_of(version, release) is expected
+
+
+def release_tree(path, quote="'"):
+    (path / 'shiori' / 'static').mkdir(parents=True)
+    (path / 'shiori' / '__init__.py').write_text(f'__version__ = {quote}0.2.8{quote}\n', encoding='utf-8')
+    (path / 'shiori' / 'static' / 'app.js').write_text(
+        'const versionLabel = (state.boot?.version || "0.2.8").replace(/-beta$/, " beta");\n', encoding='utf-8')
+    (path / 'shiori' / 'static' / 'index.html').write_text(
+        '<link href="/static/app.css?v=0.2.8&amp;x=1"><script src="/static/app.js?v=0.2.8"></script>\n', encoding='utf-8')
+    return path
+
+
+@pytest.mark.parametrize('quote', ["'", '"'])
+def test_labelling_a_test_build_changes_only_the_three_version_labels(tmp_path, quote):
+    tree = release_tree(tmp_path, quote)
+    notes = tree / 'RELEASE_NOTES.md'
+    notes.write_text('# Shiori 0.2.8\n', encoding='utf-8')
+    assert label(tree, '0.2.9-beta.4') == {'release': '0.2.8', 'version': '0.2.9-beta.4', 'index_labels': 2}
+    assert (tree / 'shiori' / '__init__.py').read_text('utf-8') == f'__version__ = {quote}0.2.9-beta.4{quote}\n'
+    assert '"0.2.9-beta.4"' in (tree / 'shiori' / 'static' / 'app.js').read_text('utf-8')
+    index = (tree / 'shiori' / 'static' / 'index.html').read_text('utf-8')
+    assert set(re.findall(r'\?v=([^"&\s]+)', index)) == {'0.2.9-beta.4'}
+    assert notes.read_text('utf-8') == '# Shiori 0.2.8\n'
+    assert b'\r' not in (tree / 'shiori' / 'static' / 'index.html').read_bytes()
+
+
+@pytest.mark.parametrize('version', ['0.2.8-beta.1', '0.2.9', '0.2.9-rc.1'])
+def test_labelling_refuses_a_version_that_is_not_a_later_beta(tmp_path, version):
+    tree = release_tree(tmp_path)
+    with pytest.raises(ValueError):
+        label(tree, version)
+    assert (tree / 'shiori' / '__init__.py').read_text('utf-8') == "__version__ = '0.2.8'\n"
+
+
+def test_labelling_refuses_a_tree_whose_labels_do_not_all_name_the_release(tmp_path):
+    tree = release_tree(tmp_path)
+    index = tree / 'shiori' / 'static' / 'index.html'
+    index.write_text(index.read_text('utf-8') + '<script src="/static/old.js?v=0.2.7"></script>\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='left over'):
+        label(tree, '0.2.9-beta.1')
