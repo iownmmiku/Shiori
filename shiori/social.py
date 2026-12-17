@@ -134,6 +134,19 @@ def requested_jobs(result):
     return jobs
 
 
+def bare_pictures(messages):
+    """True when every message of a batch is only pictures or stickers: no words and no
+    question. A caption lets the Planner see the picture, but it is not the sender's words."""
+    for item in messages:
+        text = re.sub(r'\s+', '', str(item.get('content') or ''))
+        if '?' in text or '？' in text:
+            return False
+        rest, placeholders = _PLACEHOLDER.subn('', text)
+        if rest or not (placeholders or (item.get('metadata') or {}).get('images')):
+            return False
+    return bool(messages)
+
+
 def local_filter_kind(messages, *, pictures_described=False):
     """'picture', 'symbols' or 'reaction' when every message of a batch is that empty of content; None otherwise."""
     kinds = []
@@ -1401,14 +1414,14 @@ class SocialEngine:
                             'scored': choice.get('value') is not None, **({'audience': audience} if audience else {}),
                             **({'daily_min': daily} if daily else {}),
                             **({'relation': relation['relation']} if relation else {})}
-                    if addressed and not partner:
-                        # Nothing marks it as said to the bot and the speaker
-                        # was not talking with it: the Planner's guess is
-                        # treated as ordinary speech, and its reading of who
-                        # and why is not passed on to the reply.
+                    if addressed and bare_pictures(self._batch_messages(scope_id, message) or [message]):
+                        gate['bare_pictures'] = True
+                    if addressed and (not partner or gate.get('bare_pictures')):
+                        # Don't pass the Planner's guess about who and why on to the reply.
                         addressed, hints = False, {}
-                        gate.update(value=min(score, IMPLICIT_VALUE_CAP), planner_value=score, implicit_audience=True)
-                        score = gate['value']
+                        if not partner:
+                            gate.update(value=min(score, IMPLICIT_VALUE_CAP), planner_value=score, implicit_audience=True)
+                            score = gate['value']
                     elif audience == 'member' and not partner and score > IMPLICIT_VALUE_CAP:
                         # Joining in here means answering for the member who
                         # was spoken to; it is ordinary joining in at most.
@@ -1427,7 +1440,9 @@ class SocialEngine:
                         # The model's own skip keeps its reason; a reply it
                         # wanted is held back by the threshold.
                         held = f'接话价值 {score} 低于当前门槛 {threshold:g}'
-                        if gate.get('implicit_audience'):
+                        if gate.get('bare_pictures'):
+                            held = '只有图片或表情、没有文字，按普通接话：' + held
+                        elif gate.get('implicit_audience'):
                             held = '对方近期没有和你对话，也没有@、引用或叫名字，按普通接话：' + held
                         elif gate.get('member_audience'):
                             held = '这句是对其他成员说的，对方近期也没有和你对话，按普通接话：' + held

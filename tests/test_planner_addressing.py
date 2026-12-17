@@ -11,7 +11,7 @@ from shiori.chat import ChatService
 from shiori.db import Store
 from shiori.planner_result import parse_plan, response_format
 from shiori.settings import DEFAULTS, Settings as SettingsStore
-from shiori.social import SocialEngine
+from shiori.social import SocialEngine, bare_pictures
 
 GROUP = 'qq:group:202'
 
@@ -161,6 +161,75 @@ async def test_reply_prompt_carries_who_the_message_was_for(tmp_path):
 
 def gate(store):
     return next(item for item in store.list_events(20) if item['kind'] == 'planner_timing')['details']['gate']
+
+
+def test_bare_pictures_require_a_picture_or_placeholder_in_each_message():
+    picture = {'content': ' ', 'metadata': {'images': [{'file': 'meme.jpg'}]}}
+    assert bare_pictures([picture, {'content': ' [动画表情] \n [猫想要] '}])
+    assert not bare_pictures([picture, {'content': ' '}])
+    for text in ('[图片]?', '[图片]？', '[猫？]'):
+        assert not bare_pictures([dict(picture, content=text)])
+
+
+@pytest.fixture
+def partner(setup):
+    store, settings, planner, social = setup
+    settings.config['planner']['eagerness'] = 25
+    asked = say(store, '303', '这关好难')
+    store.add_message(GROUP, 'assistant', 'assistant', '多练练就好', source_ids=[asked['id']])
+    planner.plan = {'audience': 'bot', 'speaker_intent': '在回应你', 'value': 60}
+    return store, planner, social
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('score, expected', [(60, 'below_threshold'), (85, 'reply')])
+async def test_partner_sticker_must_clear_the_threshold(partner, score, expected):
+    store, planner, social = partner
+    planner.plan['value'] = score
+    result = await social.plan(store.get_scope(GROUP), say(store, '303', '[猫想要]'))
+    details = gate(store)
+    assert details['bare_pictures'] and details['result'] == expected and details['value'] == score
+    assert result['reply'] == (expected == 'reply') and not result['addressed_to_bot']
+    assert 'audience' not in result and 'speaker_intent' not in result
+    if not result['reply']:
+        assert result['reason'] == '只有图片或表情、没有文字，按普通接话：接话价值 60 低于当前门槛 82.5'
+
+
+@pytest.mark.anyio
+async def test_partner_picture_with_words_stays_addressed(partner):
+    store, _, social = partner
+    picture = say(store, '303', '[图片]哈哈', images=[{'file': 'meme.jpg'}])
+    result = await social.plan(store.get_scope(GROUP), picture)
+    assert result['reply'] and result['addressed_to_bot'] and gate(store)['result'] == 'addressed'
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('first, bare', [('[图片]', True), ('我试过了', False)])
+async def test_partner_picture_batch_uses_each_original_message(partner, first, bare):
+    store, _, social = partner
+    messages = [say(store, '303', text) for text in (first, '[动画表情]')]
+    batch = dict(messages[-1], content=f'[说话人 303] {first}\n[说话人 303] [动画表情]',
+                 metadata={'merged_message_ids': [m['id'] for m in messages]})
+    result = await social.plan(store.get_scope(GROUP), batch)
+    assert result['reply'] == result['addressed_to_bot'] == (not bare)
+    assert gate(store)['result'] == ('below_threshold' if bare else 'addressed')
+
+
+@pytest.mark.anyio
+async def test_picture_mention_still_gets_a_reply(partner):
+    store, _, social = partner
+    picture = say(store, '303', '[图片]', at_bot=True, images=[{'file': 'meme.jpg'}])
+    assert (await social.plan(store.get_scope(GROUP), picture, direct=True))['reply']
+
+
+@pytest.mark.anyio
+async def test_partner_picture_is_skipped_when_only_addressed_replies_are_allowed(partner):
+    store, planner, social = partner
+    social.note_reply(GROUP, '303', proactive=True)
+    planner.plan['value'] = 100
+    result = await social.plan(store.get_scope(GROUP), say(store, '303', '[图片]'))
+    assert not result['reply'] and gate(store)['threshold'] > 100
+    assert gate(store)['result'] == 'addressed_only' and gate(store)['bare_pictures']
 
 
 @pytest.mark.anyio
