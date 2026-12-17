@@ -141,7 +141,8 @@ def test_the_extension_is_bundled_and_off_until_turned_on(tmp_path):
         host.start()
         poke = next(item for item in host.list() if item['id'] == 'poke')
         assert poke['builtin'] and not poke['enabled'] and not poke['error']
-        assert (poke['config']['reply'], poke['config']['chance'], poke['config']['tool'], poke['config']['chats']) == ('poke', 100, False, '')
+        assert (poke['config']['reply'], poke['config']['chance'], poke['config']['text_share'], poke['config']['tool'],
+                poke['config']['chats']) == ('poke', 100, 50, False, '')
         assert not host.hears_notices()
         assert host.set_enabled('poke', True)['tools'] == ['send_poke'] and host.hears_notices()
     finally:
@@ -271,6 +272,37 @@ async def test_replying_in_words_hands_the_poke_to_the_reply_flow_as_if_she_was_
     sent = socket.named('send_group_msg')
     assert [a['params']['message'][0]['data']['text'] for a in sent] == ['干嘛戳我啦']
     assert not socket.named('group_poke', 'send_poke')
+
+
+@pytest.mark.anyio
+async def test_the_mixed_mode_pokes_back_or_answers_in_words_by_its_share(make):
+    model = Model(answer('又戳我'))
+    store, _, chat, bridge, socket = make(model, reply='mixed', text_share=30)
+    answered_at = state(chat)['answered_at']
+    rolls = iter([.5, .1])                                        # 50 >= 30: poke back; 10 < 30: in words
+    state(chat)['roll'] = lambda: next(rolls)
+    await bridge.handle_event(notice(user=10100))
+    assert [a['params']['user_id'] for a in socket.named('group_poke')] == [10100]
+    answered_at[GROUP] -= poke_main.CHAT_SECONDS + 1
+    await bridge.handle_event(notice(user=10200))
+    await settle(bridge)
+    poke = [m for m in store.list_messages(GROUP) if m['content'] == poke_main.POKE_TEXT]
+    assert [m['user_id'] for m in poke] == ['10200'] and poke[0]['metadata']['at_bot'] is True
+    assert [a['params']['message'][0]['data']['text'] for a in socket.named('send_group_msg')] == ['又戳我']
+    assert len(socket.named('group_poke')) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('share, action', [(0, 'group_poke'), (100, None)])
+async def test_the_mixed_share_at_its_ends_always_pokes_back_or_always_answers_in_words(make, share, action):
+    store, _, chat, bridge, socket = make(Model(answer('嗯？')), reply='mixed', text_share=share, chance=50)
+    rolls = iter([.4, .99 if share == 0 else 0.0])                # answered at 50%, then the share decides
+    state(chat)['roll'] = lambda: next(rolls)
+    await bridge.handle_event(notice())
+    await settle(bridge)
+    poked_back = bool(socket.named('group_poke'))
+    in_words = any(m['content'] == poke_main.POKE_TEXT for m in store.list_messages(GROUP))
+    assert (poked_back, in_words) == ((True, False) if action else (False, True))
 
 
 @pytest.mark.anyio

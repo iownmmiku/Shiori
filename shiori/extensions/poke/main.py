@@ -6,7 +6,8 @@ the member who poked (user_id) and the one poked (target_id). This extension
 - answers a poke at her, as the `reply` setting says: poke back (group_poke or
   friend_poke, without a model; send_poke, the newer NapCat name, only when the
   connector answered that the first failed), or hand "（戳了戳你）" from that
-  member into the normal reply flow as an @ of her, or nothing;
+  member into the normal reply flow as an @ of her, or either of the two at
+  random ('mixed': `text_share` percent of answers in words), or nothing;
 - with `tool` on, offers the chat model send_poke, which pokes the member the
   reply answers once the text has gone out.
 
@@ -14,7 +15,8 @@ Only pokes at her count: members poking each other, her own poke reported
 back, and in a group a registered bot account (two bots would poke each other
 forever) are ignored. One poke per member counts in MEMBER_SECONDS; a chat
 answers at most once in CHAT_SECONDS and never in its quiet hours; `chance`
-is the percent chance a counted poke is answered. `chats` limits all of this
+is the percent chance a counted poke is answered at all (before 'mixed'
+picks how). `chats` limits all of this
 to some chats. The official QQ bot has no pokes.
 """
 from __future__ import annotations
@@ -52,7 +54,7 @@ def chats(text):
 
 def setup(ext):
     poked_at, answered_at = {}, {}      # (chat, member) -> when it counted; chat -> when it was answered
-    ext.state['roll'] = random.random     # the chance draw; tests replace it
+    ext.state['roll'] = random.random     # the chance and the 'mixed' draws; tests replace it
 
     def selected(scope_id, config):
         named = chats(config['chats'])
@@ -110,7 +112,10 @@ def setup(ext):
         answered_at[scope_id] = now
         while len(answered_at) > 512:
             answered_at.pop(next(iter(answered_at)))
-        if config['reply'] == 'poke':
+        mode = config['reply']
+        if mode == 'mixed':
+            mode = 'reply' if ext.state['roll']() * 100 < config['text_share'] else 'poke'
+        if mode == 'poke':
             await poke(scope_id, user_id)
         elif ext.qq is not None:
             await ext.qq.deliver(scope_id, user_id, POKE_TEXT, mention=True)
