@@ -227,7 +227,7 @@ def install_logs(app, settings, store, data_dir):
                                  'text':redact(text),'summary':'','scope':'','detail':'','_open':bool(match)})
         for row in rows:
             row.pop('_open', None)
-        for item in store.list_events(limit=1000):
+        for item in reversed(store.list_events(limit=1000)):
             details = item.get('details') or {}
             kind = str(item['kind'])
             group = category(kind)
@@ -239,7 +239,7 @@ def install_logs(app, settings, store, data_dir):
                          'scope':names.get(details.get('scope_id'), details.get('scope_id') or '') if isinstance(details.get('scope_id'), str) else '',
                          'detail':redact(detail)[:12000]})
         # Model calls, so slow or failing models are visible next to events.
-        for item in store.list_usage(limit=300):
+        for item in reversed(store.list_usage(limit=300)):
             purpose = str(item.get('purpose') or '')
             text = f"{purpose or '调用'} · {item.get('model') or ''}"
             rows.append({'id':'u:'+str(item.get('id')),'time':item.get('created_at') or '','level':'INFO',
@@ -247,7 +247,8 @@ def install_logs(app, settings, store, data_dir):
                          'category':'model','category_label':CATEGORIES['model'],'text':redact(text),'summary':summary('model_call', item),
                          'scope':names.get(item.get('scope_id'), item.get('scope_id') or '') if isinstance(item.get('scope_id'), str) else '',
                          'detail':''})
-        rows.sort(key=lambda item:(item['time'],item['id']))
+        # Keep write order within each source so tied rows cannot jump behind the cursor.
+        rows.sort(key=lambda item:(item['time'],item['source']))
         cursor = rows[-1]['id'] if rows else after
         reset = not bool(after)
         if after:

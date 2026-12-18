@@ -1,10 +1,12 @@
 """Runtime diagnostics expose bounded, authenticated and redacted text only."""
 import json
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
 
 from auth_helpers import password_login
+from shiori import db
 from shiori.api import create_app
 
 
@@ -108,6 +110,23 @@ def test_cursor_tracks_file_growth_without_repeating_previous_lines(logs):
     path.write_text('2099-01-01 10:00:04 INFO cursor-after-rotation\n', encoding='utf-8')
     rotated = get(client, after=growth['cursor'], q='cursor-')
     assert rotated['reset'] and [item['message'] for item in rotated['lines']] == ['cursor-after-rotation']
+
+
+def test_same_time_events_keep_write_order_across_polls(logs, monkeypatch):
+    _, app, _ = logs
+    snapshot = app.state.log_snapshot
+    monkeypatch.setattr(db, 'utc_now', lambda: '2099-01-01T00:00:00.000000Z')
+    ids = (UUID(int=i) for i in (3, 2, 1))
+    monkeypatch.setattr(db, 'uuid4', lambda: next(ids))
+    store = app.state.store
+    store.add_event('qq', 'tied-one')
+    first = snapshot(q='tied-')
+    store.add_event('qq', 'tied-two')
+    store.add_event('qq', 'tied-three')
+    listed = snapshot(q='tied-')
+    assert [row['text'] for row in listed['lines']] == ['tied-one', 'tied-two', 'tied-three']
+    later = snapshot(q='tied-', after=first['cursor'])
+    assert [row['text'] for row in later['lines']] == ['tied-two', 'tied-three']
 
 
 def test_event_cursor_advances_over_nonmatching_rows_without_repeated_polling(logs):

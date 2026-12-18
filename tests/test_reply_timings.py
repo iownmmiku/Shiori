@@ -235,7 +235,8 @@ async def test_real_echo_reader_times_ack_and_never_replays_unknown_delivery(tmp
                 raise OSError('fixture timing write failure')
             return original(kind, *args, **kwargs)
         monkeypatch.setattr(store, 'add_event', add_event)
-    config.value['onebot']['action_timeout_seconds'] = .03 if outcome == 'timeout' else 1
+    # Windows asyncio timers can fire about 31 ms early, so allow margin on both waits.
+    config.value['onebot']['action_timeout_seconds'] = .08 if outcome == 'timeout' else 1
     scope = 'qq:private:303'
     store.upsert_scope({'id': scope})
     chat = ChatService(store, config, Model())
@@ -246,7 +247,7 @@ async def test_real_echo_reader_times_ack_and_never_replays_unknown_delivery(tmp
         'assistant_message_id': 'fixture-assistant', 'output_part': {'index': 1, 'total': 2}}))
     try:
         await asyncio.wait_for(socket.dispatched.wait(), 1)
-        await asyncio.sleep(.01)
+        await asyncio.sleep(.06)
         if outcome in ('success', 'rejected'):
             await socket.incoming.put({'echo': socket.sent[0]['echo'],
                 'status': 'ok' if outcome == 'success' else 'failed',

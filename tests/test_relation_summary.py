@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from shiori import relation_summary
+from shiori import db, relation_summary
 from shiori.chat import ChatService
 from shiori.db import Store
 from shiori.relation_summary import MIN_NEW_MESSAGES, relation_block
@@ -51,7 +51,16 @@ def material(model):
 
 
 @pytest.fixture
-def runtime(tmp_path):
+def runtime(tmp_path, monkeypatch):
+    # The instant model can start the next talk on the summary cursor's clock tick.
+    last = datetime.now(timezone.utc)
+
+    def increasing_now():
+        nonlocal last
+        last = max(datetime.now(timezone.utc), last + timedelta(microseconds=1))
+        return last.isoformat(timespec='microseconds').replace('+00:00', 'Z')
+
+    monkeypatch.setattr(db, 'utc_now', increasing_now)
     store, model = Store(tmp_path), Model()
     chat = ChatService(store, Settings(), model)
     store.upsert_scope({'id': PRIVATE})
