@@ -1,0 +1,17 @@
+{
+  "id": "group_info",
+  "name": "群成员信息",
+  "version": "1.0.0",
+  "author": "Shiori",
+  "description": "只用于通过 NapCat 接入的 QQ 群。有人问起时，她可以查成员的群名片、身份（群主、管理员或成员）、头衔和等级，也可以查群名、人数、群主和管理员。",
+  "entry": "main.py",
+  "default_enabled": false,
+  "config": {
+    "chats": {
+      "type": "text",
+      "title": "只在这些群",
+      "description": "每行一个群号或 qq:group:群号。留空表示所有允许的 QQ 群。",
+      "default": ""
+    }
+  }
+}
