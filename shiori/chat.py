@@ -1795,6 +1795,18 @@ class ChatService:
                     manifest['memory_versions'].update(meta.get('memory_versions', {}))
                     manifest['jargon_versions'].update(meta.get('jargon_versions', {}))
                     manifest['knowledge_refs'].update(meta.get('knowledge_refs', {}))
+        captions = getattr(self, 'image_captions', None)
+        if captions is not None:
+            remaining = 4
+            for prompt, message_id in reversed(history_prompts):
+                if prompt['role'] != 'user' or message_id == current_id:
+                    continue
+                descriptions = captions.get(message_id)
+                if descriptions:
+                    prompt['content'] += '\n【图片描述 · 系统生成，可能不准确】' + '；'.join(descriptions)
+                    remaining -= 1
+                    if not remaining:
+                        break
         sent_pictures = self._sent_pictures(scope['id'], history, {message_id for _, message_id in history_prompts})
         if sent_pictures:
             messages.append({'role': 'system', 'content': '【回复之后的图片】这些是你之前在对应回复之后单独发出的图，以及没画出来的图。'

@@ -20,6 +20,7 @@ from shiori.settings import DEFAULTS, resolve_model
     ('【接收到这类消息】一万块你就想当我爸啊……行吧，钱先收着。', '一万块你就想当我爸啊……行吧，钱先收着。'),
     ('【当前请求人 3180678156】\n一个亿啊……行行行，爹。', '一个亿啊……行行行，爹。'),
     ('【回复】\n……你这话题跳得够快的。', '……你这话题跳得够快的。'),
+    ('【图片描述 · 系统生成，可能不准确】一只猫', '一只猫'),
     ('【消息 e259f635】这问题问得……\n\n【消息 5d9818b5】谁、谁说约会了，就是去打机。',
      '这问题问得……\n\n谁、谁说约会了，就是去打机。'),
     ('【消息6174bf23】现在？我人在教室坐着呢。', '现在？我人在教室坐着呢。'),
@@ -113,6 +114,36 @@ async def service(tmp_path):
     finally:
         await chat.close()
         store.close()
+
+
+@pytest.mark.anyio
+async def test_recent_picture_descriptions_only_change_history_prompts(service, monkeypatch):
+    store, _, chat = service
+    scope = store.upsert_scope({'id': 'qq:group:202'})
+    pictures = [store.add_message(scope['id'], '102', 'user', '[图片]') for _ in range(5)]
+    other = store.add_message(scope['id'], '102', 'user', '看看')
+    answer = store.add_message(scope['id'], 'assistant', 'assistant', '看到了')
+    current = store.add_message(scope['id'], '102', 'user', '刚才那张图呢')
+    history = [*pictures, other, answer, current]
+    original = deepcopy(history)
+
+    def context():
+        prompts = chat._context(scope, '102', current['content'], [], [], [], current['id'], {}, history=history)
+        return [m['content'] for m in prompts if m['role'] in ('user', 'assistant')]
+
+    monkeypatch.setattr(chat, 'image_captions', None)
+    baseline = context()
+    monkeypatch.setattr(chat, 'image_captions', {})
+    assert context() == baseline
+    captions = {m['id']: [f'小猫{i}', '小狗'] for i, m in enumerate(pictures)}
+    captions.update({answer['id']: ['回复配图'], current['id']: ['本轮图片']})
+    monkeypatch.setattr(chat, 'image_captions', captions)
+    expected = baseline.copy()
+    for i in range(1, 5):
+        expected[i] += f'\n【图片描述 · 系统生成，可能不准确】小猫{i}；小狗'
+    assert context() == expected
+    assert history == original
+    assert store.get_message(pictures[-1]['id'])['content'] == '[图片]'
 
 
 @pytest.mark.anyio
