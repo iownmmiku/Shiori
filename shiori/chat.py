@@ -38,7 +38,8 @@ from .knowledge import PersonaKnowledge
 from .tool_actions import ToolActions, validate_arguments, bounded_result
 from . import injection
 from .mood import Mood, appraise as appraise_mood, weight_for as mood_weight
-from .output import strip_context_labels, strip_memory_citations, model_reply_parts, generation_instructions, output_config, prepare_reply
+from .output import (strip_context_labels, strip_memory_citations, strip_reasoning_blocks,
+                     model_reply_parts, generation_instructions, output_config, prepare_reply)
 from .chat_preview import preview_filter
 
 
@@ -1046,7 +1047,7 @@ class ChatService:
                         messages.append({'role': 'tool', 'tool_call_id': call.get('id', ''), 'content': content})
                     if not self._request_current(scope_id, user_id, metadata):
                         return self._interrupted(actions)
-                    if (str(result.get('content') or '').strip() and actions[step_start:]
+                    if (strip_reasoning_blocks(result.get('content')).strip() and actions[step_start:]
                             and all(x['tool'] in self._queued_tools() and x['ok'] for x in actions[step_start:])):
                         break   # the text came with the queueing call; a second model call adds nothing
 
@@ -1075,7 +1076,8 @@ class ChatService:
                         result = {'content':'模型未能继续整理答复。已执行的工具结果保留在下方和 MCP 调用记录中，请核对后再决定下一步；不会自动重跑。', 'tool_calls':[], 'usage':usage}
                         break
                     usage = result['usage']
-                reply = strip_context_labels(strip_memory_citations(result.get('content', ''), versions, user_text=text),
+                content = strip_reasoning_blocks(result.get('content'))
+                reply = strip_context_labels(strip_memory_citations(content, versions, user_text=text),
                                              user_text=text).strip()
                 if not local_turn and reply_tools and scope_id.startswith(_STICKER_SCOPES):
                     reply, text_calls = _trailing_tool_calls(reply, reply_tools)

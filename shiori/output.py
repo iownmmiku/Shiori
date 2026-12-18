@@ -62,13 +62,42 @@ def _protected_spans(text):
         position = end
 
 
-def _authored_boundaries(text):
-    pattern = re.compile(r'(?:\r?\n[ \t]*){2,}')
+def _unprotected_matches(text, pattern):
     position = 0
     for start, end in _protected_spans(text):
         yield from pattern.finditer(text, position, start)
         position = end
     yield from pattern.finditer(text, position)
+
+
+def _authored_boundaries(text):
+    yield from _unprotected_matches(text, re.compile(r'(?:\r?\n[ \t]*){2,}'))
+
+
+_REASONING_TAG = re.compile(r'<\s*(think|analysis)(?:\s[^>]*)?>|</\s*(think|analysis)\s*>', re.I)
+
+
+def strip_reasoning_blocks(text):
+    """Keep only public text, even when generation stops inside a block."""
+    text = str(text or '')
+    public, hidden, position = [], [], 0
+    for tag in _unprotected_matches(text, _REASONING_TAG):
+        opening, closing = tag.groups()
+        if opening:
+            if not hidden:
+                public.append(text[position:tag.start()])
+            hidden.append(opening.casefold())
+        elif not hidden:
+            # Some templates supply the opening tag in the prompt.
+            public.clear()
+        elif hidden[-1] == closing.casefold():
+            hidden.pop()
+        position = tag.end()
+    if not position:
+        return text
+    if not hidden:
+        public.append(text[position:])
+    return re.sub(r'\A(?:[ \t]*\r?\n)+', '', ''.join(public))
 
 
 def strip_memory_citations(text, memory_ids, *, user_text=''):
