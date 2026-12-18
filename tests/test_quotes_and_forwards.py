@@ -8,7 +8,8 @@ import base64
 
 import pytest
 
-from shiori.chat import ChatService
+from shiori.chat import ChatService, quote_note
+from shiori.conversation_history import reply_targets
 from shiori.db import Store
 from shiori.onebot import OneBotBridge
 from shiori.settings import Settings
@@ -137,6 +138,32 @@ async def test_quoting_her_own_reply_names_her(runtime):
     assert '【对方引用的消息】你说：明天记得带伞哦' in text
     stored = next(m for m in store.list_messages(SCOPE) if m['role'] == 'user')
     assert stored['metadata']['reply_to_bot'] is True and 'reply_to_source_id' not in stored['metadata']
+
+
+@pytest.mark.anyio
+async def test_quote_uses_first_valid_group_target(runtime):
+    store, chat, bridge, _ = runtime
+    try:
+        store.upsert_scope({'id': 'qq:group:303'})
+        other = store.add_message('qq:group:303', '1', 'user', '早', sender_name='其他群')
+        prior = store.add_message(SCOPE, 'assistant', 'assistant', '早')
+        invalid = ['missing', other['id'], prior['id']]
+        first = store.add_message(SCOPE, '2', 'user', '下雨吗', sender_name='【斑鸠】', platform_message_id='11')
+        second = store.add_message(SCOPE, '3', 'user', '啊', nickname='阿  米\n' + '娅' * 25)
+        third = store.add_message(SCOPE, '1070024323', 'user', '嗯', sender_name='1070024323')
+        last = store.add_message(SCOPE, '4', 'user', '哦')
+        reply = store.add_message(SCOPE, 'assistant', 'assistant', '带伞哦',
+                                  source_ids=invalid + [m['id'] for m in (first, second, third, last)])
+        assert [name for name, _ in reply_targets(store, SCOPE, reply)] == ['斑鸠', '阿 米 ' + '娅' * 16, '成员']
+        store.add_event('qq_sent', 'QQ 消息已确认发送', scope_id=SCOPE, platform_message_id='12', assistant_message_id=reply['id'])
+        meta = bridge._reply_context(SCOPE, '12')
+        assert quote_note(meta) == '【对方引用的消息】你（当时回复 斑鸠）说：带伞哦\n'
+        assert quote_note(meta, inline=True) == '（引用你当时回复斑鸠的话：“带伞哦”）'
+        member = bridge._reply_context(SCOPE, '11')
+        assert 'reply_to_target_name' not in member
+        assert quote_note(member, inline=True) == '（引用【斑鸠】说的：“下雨吗”）'
+    finally:
+        await finish(chat, bridge)
 
 
 @pytest.mark.anyio

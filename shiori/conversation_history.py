@@ -2,8 +2,38 @@
 from __future__ import annotations
 
 import json
+import re
 
 from .timezones import config_zone, reference_time
+
+
+def reply_targets(store, scope_id, message):
+    """Yield the first source per speaker for group history and quotes."""
+    if message.get('role') != 'assistant' or not scope_id.startswith(('qq:group:', 'qqofficial:group:')):
+        return
+    seen = set()
+    for key in (message.get('metadata') or {}).get('source_ids') or []:
+        try:
+            source = store.get_message(key)
+        except KeyError:
+            continue
+        if source.get('scope_id') != scope_id or source.get('role') != 'user':
+            continue
+        speaker = str(source['user_id'])
+        if speaker in seen:
+            continue
+        seen.add(speaker)
+        meta = source.get('metadata') or {}
+        # Both connectors can use the account ID as the display name.
+        for field in ('sender_name', 'nickname'):
+            name = ' '.join(re.sub(r'[【】\[\]]', '', str(meta.get(field) or '')).split())
+            if name and name != speaker and not re.search(r'\d{5,}', name):
+                break
+        else:
+            name = '成员'
+        yield name[:20], source['id'][:8]
+        if len(seen) == 3:
+            return
 
 
 def align_rounds(records, *, turns=None, maximum=None):

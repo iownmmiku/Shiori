@@ -16,6 +16,7 @@ from .social import IMAGE_ONLY_TEXT, ConversationFlow
 from .settings import resolve_model, resolved_identity
 from .output import OutputLimitError, split_transport_output
 from .delivery import NOT_SENT
+from .conversation_history import reply_targets
 from .send_pacing import SendPacer, refusal
 from .access import manager_for, private_allowed, chat_allowed
 from .qq_diagnostics import QQDiagnostics, private_scope
@@ -744,6 +745,9 @@ class OneBotBridge:
                 quoted = None
         if quoted is not None:
             meta = quoted.get('metadata') or {}
+            target = next(reply_targets(self.store, scope_id, quoted), None)
+            if target:
+                context['reply_to_target_name'] = target[0]
             context.update(reply_to_sender_name='你' if quoted.get('role') == 'assistant'
                            else str(meta.get('sender_name') or quoted.get('user_id') or '')[:40],
                            reply_to_text=' '.join(str(quoted.get('content') or '').split())[:QUOTE_CHARS],

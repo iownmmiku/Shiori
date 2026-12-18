@@ -32,7 +32,7 @@ from .memory_quality import memory_hints, valid_until
 from .social import SocialEngine, plain_text
 from .context import ContextEngine, SummaryBudgetError
 from .context_refs import pack_references
-from .conversation_history import align_rounds, time_history, continuity_history, reference_block
+from .conversation_history import align_rounds, time_history, continuity_history, reference_block, reply_targets
 from .settings import resolve_model, resolved_identity
 from .knowledge import PersonaKnowledge
 from .tool_actions import ToolActions, validate_arguments, bounded_result
@@ -237,8 +237,12 @@ def quote_note(metadata, *, inline=False, attached=0):
     if not said and not pictures:
         return ''
     who = str(metadata.get('reply_to_sender_name') or '某人')
+    target = metadata.get('reply_to_target_name') if who == '你' else None
     if inline:
-        return f'（引用{who}说的：“{said[:120]}”{"，带图" if pictures else ""}）'
+        attribution = f'你当时回复{target}的话' if target else f'{who}说的'
+        return f'（引用{attribution}：“{said[:120]}”{"，带图" if pictures else ""}）'
+    if target:
+        who = f'你（当时回复 {target}）'
     if attached:
         pictures_note = f'（原消息的 {attached} 张图附在本条最后）'
     elif pictures:
@@ -1768,6 +1772,10 @@ class ChatService:
                     meta = m.get('metadata') or {}
                     content = f"[消息 {m['id'][:8]}，说话人 {m.get('user_id')}，称呼 {str(meta.get('sender_name') or meta.get('nickname') or '')[:40]}] {content}"
                 stamp = message_time_label(m, self.settings)
+                if role == 'assistant':
+                    targets = '、'.join(f'{name}（消息 {key}）' for name, key in reply_targets(self.store, scope['id'], m))
+                    if targets:
+                        stamp = (stamp[:-1] if stamp else '【历史消息') + f' · 回复 {targets}】'
                 if stamp:
                     content = stamp + '\n' + content
                 messages.append({'role': role, 'content': content})

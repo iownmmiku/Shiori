@@ -134,6 +134,31 @@ async def test_a_label_stored_earlier_does_not_reach_the_next_prompt(service):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize('scope_id', ['qq:group:202', 'qqofficial:group:202', 'qq:private:101'])
+async def test_history_reply_targets_follow_sources(service, monkeypatch, scope_id):
+    store, _, chat = service
+    scope = store.upsert_scope({'id': scope_id})
+    first = store.add_message(scope_id, '1070024323', 'user', '早', sender_name='【斑】[鸠]\n')
+    second = store.add_message(scope_id, '102', 'user', '你好', nickname='阿米娅')
+    again = store.add_message(scope_id, '102', 'user', '还在吗')
+    reply = store.add_message(scope_id, 'assistant', 'assistant', '早呀', source_ids=[first['id']])
+    merged = store.add_message(scope_id, 'assistant', 'assistant', '都在呀',
+                               source_ids=[first['id'], second['id'], again['id']])
+    monkeypatch.setattr('shiori.chat.message_time_label',
+                        lambda m, settings: '【历史消息 · 发送：12-17 21:03】' if m == reply else '')
+    prompts = chat._context(scope, '102', '在吗', [], [], [], 'current', {},
+                            history=[first, second, again, reply, merged])
+    answers = [m['content'] for m in prompts if m['role'] == 'assistant']
+    if scope_id.startswith('qq:private:'):
+        assert answers == ['【历史消息 · 发送：12-17 21:03】\n早呀', '都在呀']
+        return
+    target = f"回复 斑鸠（消息 {first['id'][:8]}）"
+    assert answers == [f'【历史消息 · 发送：12-17 21:03 · {target}】\n早呀',
+                       f"【历史消息 · {target}、阿米娅（消息 {second['id'][:8]}）】\n都在呀"]
+    assert strip_context_labels(answers[1]) == '都在呀'
+
+
+@pytest.mark.anyio
 async def test_a_merged_group_round_is_told_not_to_write_asides_or_qq_numbers(service):
     store, _, chat = service
     scope = store.upsert_scope({'id': 'qq:group:202'})
