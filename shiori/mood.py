@@ -24,7 +24,8 @@ FEELINGS = (('joy', '开心', 45), ('sadness', '难过', 120), ('worry', '担心
 NAMES = tuple(name for name, _, _ in FEELINGS)
 WEIGHTS = {'owner': 1.0, 'direct': 0.65, 'bystander': 0.25}
 SHOW_AT = 0.15            # weaker feelings stay out of the prompt
-MODEL_TIMEOUT_SECONDS = 8
+MODEL_TIMEOUT_SECONDS = 30
+MODEL_MAX_TOKENS = 1500
 
 
 def validate(value):

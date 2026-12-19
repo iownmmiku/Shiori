@@ -37,7 +37,7 @@ from .settings import resolve_model, resolved_identity
 from .knowledge import PersonaKnowledge
 from .tool_actions import ToolActions, validate_arguments, bounded_result
 from . import injection
-from .mood import Mood, appraise as appraise_mood, weight_for as mood_weight
+from .mood import MODEL_MAX_TOKENS as MOOD_MAX_TOKENS, Mood, appraise as appraise_mood, weight_for as mood_weight
 from .output import (strip_context_labels, strip_memory_citations, strip_reasoning_blocks,
                      model_reply_parts, generation_instructions, output_config, prepare_reply)
 from .chat_preview import preview_filter
@@ -1263,7 +1263,7 @@ class ChatService:
 
         async def run():
             impulses = await appraise_mood(
-                lambda messages: self.provider.complete(messages, purpose='gate', scope_id=scope['id'], max_tokens=600), name, said, reply)
+                lambda messages: self.provider.complete(messages, purpose='gate', scope_id=scope['id'], max_tokens=MOOD_MAX_TOKENS), name, said, reply)
             if impulses:
                 feelings = self.mood.feel(persona_id, impulses, weight)
                 self.store.add_event('mood', '情绪已更新', scope_id=scope['id'], persona_id=persona_id, weight=weight,

@@ -88,6 +88,7 @@ class Model:
         purpose = kwargs.get('purpose', 'chat')
         self.purposes.append(purpose)
         if purpose == 'gate':
+            self.gate_limit = kwargs['max_tokens']
             return {'content': json.dumps({'joy': 0.9, 'sadness': 0, 'worry': 0, 'annoyance': 0, 'warmth': 0.5, 'shyness': 0.6}),
                     'tool_calls': [], 'usage': {}}
         self.chats.append(messages)
@@ -115,6 +116,8 @@ async def test_a_reply_moves_her_mood_and_the_next_reply_carries_it(tmp_path):
         assert '你现在的心情' not in model.chats[0][1]['content']        # nothing felt yet
         await settle(chat)
         assert model.purposes.count('gate') == 1
+        assert model.gate_limit == mood.MODEL_MAX_TOKENS == 1500
+        assert mood.MODEL_TIMEOUT_SECONDS == 30
         assert json.loads((tmp_path / 'mood.json').read_text('utf-8'))['default']['feelings']['joy'] == pytest.approx(0.9)
         await chat.respond('web:default', 'owner', '真的')
         assert '你现在的心情：很开心、比较害羞、比较亲近。' in model.chats[1][1]['content']
