@@ -99,7 +99,7 @@ def test_provenance_lookup_is_indexed_and_handles_legacy_metadata(tmp_path):
         store._conn.set_trace_callback(statements.append)
         assert store.onebot_message_seen('qq:group:202', '123', '999')
         store._conn.set_trace_callback(None)
-        lookup = next(statement for statement in statements if statement.startswith('SELECT 1 FROM messages'))
+        lookup = next(statement for statement in statements if statement.startswith('SELECT id FROM messages'))
         plan = store._conn.execute('EXPLAIN QUERY PLAN ' + lookup).fetchall()
         assert any('SEARCH' in row[3] and 'messages_onebot_provenance' in row[3] for row in plan)
     finally:

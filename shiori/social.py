@@ -2223,10 +2223,10 @@ class ConversationFlow:
         """Let one more line of the person being answered join the reply, when nothing of it exists yet.
 
         Without this the reply that is about to start answers only the first
-        lines, and a second one follows for the rest (80 of 1320 replies in
-        two weeks on the server). A model request already out is dropped and
-        sent again once; after its first word, or once a command or tool ran,
-        the line waits for its own turn as before. Returns the reply it joined.
+        lines, and a second one follows for the rest. A model request already
+        out is dropped and sent again once; after its first word, or once a
+        command or tool ran, the line waits for its own turn as before.
+        Returns the reply it joined.
         """
         batch = self._writing.get((scope_id, str(user_id)))
         if batch is None or batch.get('withdrawn') or not self._can_join(batch, entry):
