@@ -16,7 +16,7 @@ from .social import IMAGE_ONLY_TEXT, ConversationFlow
 from .settings import resolve_model, resolved_identity
 from .output import OutputLimitError, split_transport_output
 from .delivery import NOT_SENT
-from .conversation_history import reply_targets
+from .conversation_history import RECALLED_QUOTE, reply_targets
 from .send_pacing import SendPacer, refusal
 from .access import manager_for, private_allowed, chat_allowed
 from .qq_diagnostics import QQDiagnostics, private_scope
@@ -148,6 +148,7 @@ class OneBotBridge:
         self._events = set()
         self._pending = {}
         self._seen = OrderedDict()
+        self._recalled = OrderedDict()   # taken back before they were stored (see _recall)
         self._last_reply = {}
         self._lock = asyncio.Lock()
         self._self_id = ''
@@ -492,6 +493,8 @@ class OneBotBridge:
         if payload.get('self_id'):
             self._self_id = str(payload['self_id'])
         if payload.get('post_type') == 'notice':
+            if payload.get('notice_type') in ('group_recall', 'friend_recall'):
+                self._recall(payload)
             await self._notice(payload)
             return
         if payload.get('post_type') != 'message':
@@ -593,6 +596,10 @@ class OneBotBridge:
                 if result.get('reply'):
                     await self.send(scope_id, result['reply'], metadata=metadata)
                 return
+        if event_key in self._recalled:
+            # Taken back while its quote or forwarded text was being fetched.
+            self._diagnostics.mark('recalled', scope_id=scope_id, user_id=user_id, stage='skipped')
+            return
         if hasattr(self.chat, 'observe'):
             try:
                 result = await self._flow.handle(scope_id, user_id, text, images, metadata,
@@ -642,6 +649,28 @@ class OneBotBridge:
             self.store.add_exception('qq_error', 'QQ 回复失败，请检查模型与连接', exc, scope_id=scope_id)
             self._diagnostics.mark('reply_failed', scope_id=scope_id, user_id=user_id, stage='failed')
             await self._failure_feedback(scope_id, metadata)
+
+    def _recall(self, payload):
+        """A message was taken back in QQ, by its sender or by a group administrator:
+        nothing new is made from it, and a reply to it that has not gone out stops.
+        Her own messages being taken back changes nothing here."""
+        self_id, message_id = str(payload.get('self_id') or self._self_id or ''), str(payload.get('message_id') or '')
+        user_id, group = str(payload.get('user_id') or ''), str(payload.get('group_id') or '')
+        kind, target = ('group', group) if payload.get('notice_type') == 'group_recall' else ('private', user_id)
+        if not message_id or not target.isdigit() or user_id == self_id:
+            return
+        scope_id = f'qq:{kind}:{target}'
+        stored = self.store.onebot_message_id(scope_id, message_id, self_id)
+        if stored is None:
+            self._recalled[(self_id, scope_id, message_id)] = True
+            while len(self._recalled) > 512:
+                self._recalled.popitem(last=False)
+            return
+        try:
+            if self.store.recall_message(scope_id, stored, by_other=str(payload.get('operator_id') or user_id) != user_id)['new']:
+                self._flow.withdraw(scope_id, stored)
+        except Exception as exc:
+            self.store.add_exception('qq_error', '撤回的消息未能处理', exc, scope_id=scope_id)
 
     async def _notice(self, payload):
         """Hand a QQ notice in a chat she may talk in to the extensions that
@@ -743,7 +772,9 @@ class OneBotBridge:
                 quoted = None
             if quoted is not None and quoted.get('scope_id') != scope_id:
                 quoted = None
-        if quoted is not None:
+        if quoted is not None and quoted['id'] in self.store.recalled_messages(scope_id):
+            context['reply_to_text'] = RECALLED_QUOTE      # and the connector is not asked for it
+        elif quoted is not None:
             meta = quoted.get('metadata') or {}
             target = next(reply_targets(self.store, scope_id, quoted), None)
             if target:

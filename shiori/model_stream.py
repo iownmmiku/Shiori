@@ -135,16 +135,19 @@ async def _response_stream(client, url, payload, headers, *, filtered):
                 raise
 
 
-async def receive_chat(client, url, payload, headers, *, first_token_seconds=90, idle_seconds=None, check=None, on_event=None):
+async def receive_chat(client, url, payload, headers, *, first_token_seconds=90, idle_seconds=None, check=None, on_event=None,
+                       on_first=None):
     try:
         async with asyncio.timeout(first_token_seconds) as first_watch:
             return await _receive_chat(client, url, payload, headers, first_token_seconds=first_token_seconds,
-                                       idle_seconds=idle_seconds, check=check, first_watch=first_watch, on_event=on_event)
+                                       idle_seconds=idle_seconds, check=check, first_watch=first_watch, on_event=on_event,
+                                       on_first=on_first)
     except TimeoutError as exc:
         raise httpx.ReadTimeout('模型首个有效内容等待超时') from exc
 
 
-async def _receive_chat(client, url, payload, headers, *, first_token_seconds, check, first_watch, on_event, idle_seconds=None):
+async def _receive_chat(client, url, payload, headers, *, first_token_seconds, check, first_watch, on_event, idle_seconds=None,
+                        on_first=None):
     started, first_token_ms = time.monotonic(), None
     content_filtered = False
     async with _response_stream(client, url, payload, headers, filtered=lambda: content_filtered) as response:
@@ -247,6 +250,8 @@ async def _receive_chat(client, url, payload, headers, *, first_token_seconds, c
                     if meaningful and first_token_ms is None:
                         first_token_ms = round((time.monotonic() - started) * 1000)
                         first_watch.reschedule(None)
+                        if on_first:
+                            on_first()
                     if first_token_ms is not None and idle_seconds is not None:
                         if meaningful or any(isinstance(delta.get(k), str) and delta[k]
                                              for k in ('reasoning_content', 'reasoning')):

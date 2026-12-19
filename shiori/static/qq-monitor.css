@@ -45,6 +45,7 @@
 :root .qq-feed .message-content,:root .qq-feed .message-label{overflow-wrap:anywhere;word-break:break-word}
 :root .qq-feed .message-content{font-size:13px}
 :root .qq-feed .message-label{flex-wrap:wrap}
+:root .qq-recalled{flex:none;padding:1px 7px;border-radius:999px;border:1px solid var(--line);color:var(--muted);font-size:11px}
 :root .qq-delivery{margin:7px 0 0 35px;font-size:11.5px;color:var(--muted);display:flex;flex-direction:column;gap:5px;min-width:0}
 :root .qq-delivery details{border-left:2px solid var(--line);padding-left:9px}
 :root .qq-delivery summary{cursor:pointer;line-height:1.7}

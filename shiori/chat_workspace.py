@@ -221,6 +221,10 @@ class ChatWorkspace:
             items = [json.loads(row[0]) for row in rows[:limit]]
             if after is None:
                 items.reverse()
+            recalled = self.store.recalled_messages(scope_id)
+            for item in items:
+                if item['id'] in recalled:
+                    item['recalled'] = True
             return {'items': items, 'has_more': len(rows) > limit,
                     'next_before': items[0]['id'] if items else None,
                     'next_after': items[-1]['id'] if items else None}

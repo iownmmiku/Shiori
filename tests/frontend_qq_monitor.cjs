@@ -179,6 +179,10 @@ async function run(){
   sandbox.state.messages=[msg("local-new", "web:default")];releaseLeaving({items:[msg("late-qq")],has_more:false});await leaving;
   assert.equal(sandbox.state.scope,"web:default");assert.equal(sandbox.state.messages[0].id,"local-new");
 
+  // A message taken back in QQ stays readable here and says so; nothing else is marked.
+  setup();histories.get(scopeA).items[0].recalled=true;histories.get(scopeA).items[0].content='<div class="message-label">';initial=await ui.render();mount(initial);
+  assert.equal(initial.split('>已撤回<').length,2);assert.match(initial,/<div class="message-label"><span class="qq-recalled"/);ui.close();
+
   // An empty server response does not synthesize a QQ scope or chat history.
   setup();chats=[];initial=await ui.render();mount(initial);assert.match(initial,/尚无 QQ 会话/);assert.doesNotMatch(initial,/data-action="qq-monitor-settings"/);assert.equal(calls.length,1);
   assert.equal(await ui.handleAction("chat-send",{dataset:{}}),false);

@@ -14,7 +14,7 @@ CATEGORIES = {'qq': 'QQ 收发', 'planner': '回复判断', 'reply': '回复生�
               'learning': '黑话与表达', 'stickers': '表情包', 'imagegen': '生图', 'schedule': '角色日程', 'knowledge': '人格知识', 'system': '系统'}
 KIND_LABELS = {
     'qq_sent': '已发送', 'qq_delivery': '送达问题', 'qq_output': '分段发送', 'qq_outbox': '分段记录', 'qq_ingress': '收到消息',
-    'qq_debounce': '消息合并', 'qq_suppressed': '停止发送', 'qq_reply_timing': '回复耗时', 'qq_rate_limited': '群限速',
+    'qq_debounce': '消息合并', 'qq_followup': '补充合并', 'message_recalled': '消息撤回', 'qq_suppressed': '停止发送', 'qq_reply_timing': '回复耗时', 'qq_rate_limited': '群限速',
     'qq_feedback': '失败提示', 'qq_echo': '跟着复读', 'qq_image_error': '图片读取', 'qq_error': 'QQ 错误', 'qq_protocol_error': '协议错误',
     'planner_timing': '回复判断', 'planner_prescreen': '快速预筛', 'planner_local_skip': '本地跳过', 'planner_feedback': '接话反馈', 'jargon_digest': '待审提醒', 'topic_starter': '主动开话题', 'topic_starter_error': '开话题失败', 'planner_error': '判断失败', 'planner_format_retry': '格式重试', 'planner_batch_error': '集中判断失败',
     'chat_timing': '生成回复', 'link_unread': '链接没打开', 'event_retention': '日志清理', 'event_retention_error': '日志清理失败', 'model': '备用模型', 'model_output_budget': '输出额度', 'model_stream_incomplete': '流中断',
@@ -27,7 +27,7 @@ KIND_LABELS = {
     'imagegen': '已生成图片', 'imagegen_failed': '生图失败', 'imagegen_sent': '图片已发送', 'imagegen_unsent': '图片未确认',
     'imagegen_dropped': '图片未发送', 'imagegen_send_error': '图片发送失败', 'imagegen_config_error': '生图配置', 'imagegen_outfit': '换装', 'extension_error': '扩展出错',
 }
-PREFIXES = (('qq', 'qq'), ('planner', 'planner'), ('chat', 'reply'), ('model', 'model'), ('memory', 'memory'),
+PREFIXES = (('qq', 'qq'), ('message_recalled', 'qq'), ('planner', 'planner'), ('chat', 'reply'), ('model', 'model'), ('memory', 'memory'),
             ('social', 'learning'), ('jargon', 'learning'), ('expression', 'learning'), ('sticker', 'stickers'), ('imagegen', 'imagegen'),
             ('schedule', 'schedule'), ('knowledge', 'knowledge'), ('distillation', 'knowledge'))
 OUTCOMES = {'reply': '回复', 'skip': '旁听', 'failed': '失败', 'cancelled': '已取消'}
@@ -124,6 +124,10 @@ def summary(kind, details):
                   str(d.get('reason') or ''), {'not_sent': '确认未送达', 'unknown': '送达未知'}.get(d.get('delivery_status'), '')]
     elif kind == 'qq_rate_limited':
         parts += [f"每分钟最多 {d.get('limit')} 条", f"等待 {d.get('wait_seconds')} 秒", '已是重试' if d.get('retry') else '']
+    elif kind == 'message_recalled':
+        parts += ['由别人撤回' if d.get('by_other') else '发送者撤回', f"忘掉 {d.get('memories')} 条记忆" if d.get('memories') else '']
+    elif kind == 'qq_followup':
+        parts += [f"合并后共 {d.get('input_count')} 条", '重新写了一遍' if d.get('rewritten') else '还没开始写']
     elif kind == 'qq_reply_timing':
         parts += ['全程 ' + _ms(d.get('flow_ms')) if d.get('flow_ms') else '', '判断 ' + _ms(d.get('planner_ms')) if d.get('planner_ms') else '',
                   '发送 ' + _ms(d.get('text_delivery_ms')) if d.get('text_delivery_ms') else '']

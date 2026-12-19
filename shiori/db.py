@@ -73,6 +73,8 @@ TASK_STATUSES = {"pending", "running", "completed", "cancelled", "failed"}
 BLOCKED_SOURCE_CACHE_SCOPES = 128
 # Event naming messages a model service refused; they join the blocked sources of their chat.
 REJECTED_EVENT = 'reply_rejected'
+# Event naming one message its sender or a group administrator took back (see recall_message).
+RECALLED_EVENT = 'message_recalled'
 SECRET_FIELDS = {
     "api_key", "access_token", "password", "secret", "authorization",
     "client_secret", "refresh_token", "auth_token", "bootstrap_token",
@@ -338,6 +340,7 @@ class Store:
         """
         self._blocked_source_cache.clear()
         self._blocked_source_data_version = None
+        self._recalled_rowid, self._recalled = 0, {}
         self._conn.execute("CREATE TEMP TABLE IF NOT EXISTS blocked_source_revisions "
                            "(scope_id TEXT PRIMARY KEY, revision INTEGER NOT NULL)")
         self._conn.execute("DELETE FROM temp.blocked_source_revisions")
@@ -711,15 +714,72 @@ class Store:
             ).fetchall()
             return [json.loads(row[0]) for row in reversed(rows)]
 
-    def onebot_message_seen(self, scope_id: str, platform_message_id: str, self_id: str) -> bool:
-        """Check durable ingress provenance without loading a recent history window."""
+    def onebot_message_id(self, scope_id: str, platform_message_id: str, self_id: str) -> str | None:
+        """The stored message a connector's message ID names, without loading a recent history window."""
         if not platform_message_id:
-            return False
+            return None
         with self._lock:
-            return self._conn.execute("""SELECT 1 FROM messages WHERE scope_id=? AND role='user'
+            row = self._conn.execute("""SELECT id FROM messages WHERE scope_id=? AND role='user'
                 AND CAST(json_extract(data,'$.metadata.platform_message_id') AS TEXT)=?
                 AND COALESCE(CAST(json_extract(data,'$.metadata.onebot_self_id') AS TEXT),'')=?
-                LIMIT 1""", (scope_id, str(platform_message_id), str(self_id))).fetchone() is not None
+                LIMIT 1""", (scope_id, str(platform_message_id), str(self_id))).fetchone()
+        return row[0] if row else None
+
+    def onebot_message_seen(self, scope_id: str, platform_message_id: str, self_id: str) -> bool:
+        """Check durable ingress provenance."""
+        return self.onebot_message_id(scope_id, platform_message_id, self_id) is not None
+
+    def recalled_messages(self, scope_id: str) -> set[str]:
+        """Messages of this chat that were taken back in QQ.
+
+        They stay stored, but nothing new is made from them: not a prompt, a
+        memory, a digest or a learned word. Unlike a blocked source, a recalled
+        message does not invalidate replies that merely had it in their history
+        (a group takes back dozens a week): only a direct answer to it goes too.
+        """
+        with self._lock:
+            # These rows are only ever added, so each call reads the new ones. The unary `+`
+            # keeps SQLite on the kind index instead of walking every later event.
+            rows = self._conn.execute("SELECT rowid,data FROM events WHERE kind=? AND +rowid>?",
+                                      (RECALLED_EVENT, self._recalled_rowid)).fetchall()
+            found = {}
+            for _, data in rows:
+                details = json.loads(data).get('details') or {}
+                found.setdefault(details.get('scope_id'), set()).update(
+                    key for key in details.get('source_ids') or [] if isinstance(key, str))
+            known = self._recalled.get(scope_id, set())
+            if not self._conn.in_transaction:   # a rollback would reuse these row IDs
+                for scope, keys in found.items():
+                    self._recalled.setdefault(scope, set()).update(keys)
+                self._recalled_rowid = max([self._recalled_rowid, *(row[0] for row in rows)])
+            return known | found.get(scope_id, set())
+
+    def withheld_messages(self, scope_id: str) -> set[str]:
+        """Messages that nothing new may be made from: blocked sources and recalled ones."""
+        return self.blocked_memory_sources(scope_id) | self.recalled_messages(scope_id)
+
+    def recall_message(self, scope_id: str, message_id: str, *, by_other: bool = False) -> dict:
+        """Withhold one message that was taken back, and what was saved from it alone."""
+        with self._lock:
+            message = self.get_message(message_id)
+            if message['scope_id'] != scope_id or message['role'] != 'user':
+                raise ValueError('只能撤回这个会话里成员的消息')
+            if message_id in self.recalled_messages(scope_id):
+                return {'new': False, 'memories': 0}
+            recalled = self.recalled_messages(scope_id) | {message_id}
+            rows = self._conn.execute("""SELECT id,data FROM memories WHERE scope_id=? AND status IN ('active','pending')
+                AND EXISTS (SELECT 1 FROM json_each(memories.data,'$.source_ids') WHERE value=?)""",
+                (scope_id, message_id)).fetchall()
+            forgotten = [row['id'] for row in rows if set(json.loads(row['data']).get('source_ids') or []) <= recalled]
+            self.add_event(RECALLED_EVENT, '一条消息被撤回，之后不再用于回复和记忆', scope_id=scope_id,
+                           source_ids=[message_id], by_other=by_other, memories=len(forgotten))
+            for key in forgotten:
+                self.delete_memory(key, block_sources=False)     # recalled_messages withholds them
+            with self._conn:
+                if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='life_materials'").fetchone():
+                    self._conn.execute("DELETE FROM life_materials WHERE scope_id=? AND json_extract(data,'$.source_id')=?",
+                                       (scope_id, message_id))
+        return {'new': True, 'memories': len(forgotten)}
 
     def clear_messages(self, scope_id: str) -> dict:
         with self._lock, self._conn:
@@ -922,7 +982,7 @@ class Store:
             sources = {row['id']: json.loads(row['data']) for row in rows}
             fingerprints = record.get('source_fingerprints')
             fingerprints = fingerprints if isinstance(fingerprints, dict) else {}
-            blocked = self.blocked_memory_sources(record['scope_id'])
+            blocked = self.withheld_messages(record['scope_id'])
             public_group = (record['scope_id'].startswith(('qq:group:', 'qqofficial:group:'))
                             and record.get('visibility') == 'group')
             items = []
@@ -1119,14 +1179,16 @@ class Store:
             self.get_scope(record["scope_id"])
             return self._save_memory(record)
 
-    def delete_memory(self, id: str) -> dict:
+    def delete_memory(self, id: str, *, block_sources: bool = True) -> dict:
+        """Empty a memory and, unless told not to, block the messages it came from."""
         with self._lock, self._conn:
             record = self.get_memory(id)
             if record["status"] == "deleted":
                 return record
             record = {"id": record["id"], "scope_id": record["scope_id"], "user_id": record["user_id"],
                       "kind": record["kind"], "content": "", "subject": "", "source_ids": [],
-                      "blocked_source_ids": list(dict.fromkeys(record.get("blocked_source_ids", []) + record.get("source_ids", []))),
+                      "blocked_source_ids": list(dict.fromkeys(record.get("blocked_source_ids", [])
+                          + (record.get("source_ids", []) if block_sources else []))),
                       "status": "deleted", "visibility": record["visibility"], "confidence": 0.0,
                       "importance": 0.0, "pinned": False, "valid_from": None, "valid_to": None,
                       "supersedes": None, "dependencies": {}, "version": record["version"] + 1,
@@ -1202,7 +1264,7 @@ class Store:
         blocked = set()
         jargon = {}
         if digests:
-            blocked = self.blocked_memory_sources(scope_id)
+            blocked = self.withheld_messages(scope_id)   # a digest retells what it covers
             jargon_ids = list({key for record in records for key in record.get('jargon_dependencies', {})})
             for start in range(0, len(jargon_ids), 400):
                 part = jargon_ids[start:start + 400]

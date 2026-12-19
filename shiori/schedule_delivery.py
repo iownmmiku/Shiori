@@ -180,6 +180,17 @@ class ScheduleDelivery:
                 changed += 1
         return {'ok': True, 'changed': changed}
 
+    def withdraw(self, scope_id, message_id):
+        """A held message was taken back: it is no longer waiting for an answer."""
+        for row in self._rows('pending'):
+            items = json.loads(row['payload'])
+            retained = [item for item in items if item['id'] != message_id]
+            if row['scope_id'] != scope_id or len(retained) == len(items):
+                continue
+            with self.store._lock, self.store._conn:
+                self.store._conn.execute('UPDATE character_schedule_queue SET payload=?,status=? WHERE id=?',
+                                         (json.dumps(retained), 'pending' if retained else 'cancelled', row['id']))
+
     def cancel_member(self, scope_id, user_id):
         for row in self._rows('pending'):
             if row['scope_id'] != scope_id:

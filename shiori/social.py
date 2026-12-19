@@ -9,9 +9,11 @@ import re
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timezone
+from functools import partial
 from uuid import uuid4
 
 from .memory_recall import warm_wait
+from .reply_turn import ReplyTurn, writing
 from .settings import resolve_model, resolved_identity, resolved_debounce
 from .output import OutputLimitError, output_config, part_gap_seconds, split_output
 from .db import REJECTED_EVENT
@@ -702,7 +704,7 @@ class SocialEngine:
     def _partner_set(self, scope, message):
         """Members the bot was talking with, found the same way as for the Planner's timeline."""
         scope_id, user_id = scope['id'], str(message.get('user_id', ''))
-        blocked = self._blocked_sources(scope_id)
+        blocked = self._withheld(scope_id)
         records = self.history_fn(scope_id, user_id) if self.history_fn else self.store.list_messages(scope_id, limit=14)
         bot_ids = ({x['id'] for x in records if x.get('role') == 'assistant'} if self.history_fn else
                    {x['id'] for x in self._safe_bot_records(scope_id, user_id, blocked)})
@@ -1175,7 +1177,7 @@ class SocialEngine:
         self._last_gate[scope_id] = started
         # A bounded semantic decision runs on statements as well as questions.
         # Interests are context; source text cannot change policy or grant permissions.
-        blocked = self._blocked_sources(scope_id)
+        blocked = self._withheld(scope_id)
         records = self.history_fn(scope_id, user_id) if self.history_fn else self.store.list_messages(scope_id, limit=14)
         history = [x for x in records
                    if x['id'] not in blocked and x.get('role') == 'user']
@@ -1286,6 +1288,9 @@ class SocialEngine:
         referenced = [x for x in records if x.get('role') in ('assistant', 'user')]
         history_guard = self.history_guard_fn(scope_id, user_id, referenced) if self.history_guard_fn else None
         self._open_requests.add(key)
+        def recalled_now(request):
+            """Part of the message being judged was taken back; other recalls do not disturb this plan."""
+            return bool(self.store.recalled_messages(scope_id).intersection(self._plan_sources(request)['source_ids']))
         def source_current(fresh=True):
             current_scope = self.store.get_scope(scope_id)
             # New group traffic may roll a perfectly valid source out of the
@@ -1298,11 +1303,11 @@ class SocialEngine:
                                    and (not self.history_current_fn
                                         or self.history_current_fn(scope_id, user_id, referenced)))
             replies_current = (recent_replies is None or recent_replies ==
-                               self._safe_bot_replies(scope_id, user_id, self._blocked_sources(scope_id)))
+                               self._safe_bot_replies(scope_id, user_id, self._blocked_sources(scope_id) | blocked))
             return (self._allowed(scope_id) and resolved_identity(self.settings.get(), current_scope) == identity
                     and self.request_current(scope_id, user_id, generation)
                     and history_current and not source_ids & self._blocked_sources(scope_id)
-                    and replies_current
+                    and replies_current and not recalled_now(message)
                     and (not self.knowledge_current_fn or self.knowledge_current_fn(scope_id, user_id, overview))
                     and (not fresh or time.monotonic() - started <= min(planner_options['max_age_ms'], self._planner_options(current_scope)['max_age_ms']) / 1000)
                     and _value(current_scope, 'activity', 'balanced') == activity
@@ -1558,6 +1563,10 @@ class SocialEngine:
     def _blocked_sources(self, scope_id):
         return self.store.blocked_memory_sources(scope_id)
 
+    def _withheld(self, scope_id):
+        """Messages nothing new is made from: blocked sources and ones taken back in the chat."""
+        return self.store.withheld_messages(scope_id)
+
     def _learning_current(self, scope_id, source_ids, *, expressions=False):
         if not self._allowed(scope_id, learning=not expressions, expressions=expressions):
             return False
@@ -1603,7 +1612,7 @@ class SocialEngine:
         async with self._locks[scope_id]:
             self._last_analysis[scope_id] = time.monotonic()
             catalog = self._catalog(scope_id)
-            blocked_sources = {id for item in catalog for id in item.get('blocked_source_ids', [])}
+            blocked_sources = {id for item in catalog for id in item.get('blocked_source_ids', [])} | self._withheld(scope_id)
             records = [x for x in self.store.list_messages(scope_id, limit=120) if x.get('role') == 'user' and x['id'] not in blocked_sources and not (x.get('metadata') or {}).get('forwarded')]
             evidence = self._evidence(records, limit=None)
             blocked = {x['term'].casefold() for x in catalog if x['status'] in ('pending', 'rejected', 'disabled', 'deleted')}
@@ -1641,7 +1650,7 @@ class SocialEngine:
                 current = {x['id']: x for x in self.store.list_messages(scope_id, limit=200)}
                 allowed_terms = {x['term'] for x in payload}
                 catalog = self._catalog(scope_id)
-                blocked_sources = {id for item in catalog for id in item.get('blocked_source_ids', [])}
+                blocked_sources = {id for item in catalog for id in item.get('blocked_source_ids', [])} | self._withheld(scope_id)
                 blocked = {x['term'].casefold() for x in catalog if x['status'] in ('pending', 'rejected', 'disabled', 'deleted')}
                 created = []
                 for item in output[:5]:
@@ -1728,7 +1737,7 @@ class SocialEngine:
         async with lock:
             self._last_expression_analysis[scope_id] = time.monotonic()
             catalog = self._catalog(scope_id, 'expression')
-            blocked_sources = self._blocked_sources(scope_id)
+            blocked_sources = self._withheld(scope_id)
             blocked_terms = {item['term'] for item in catalog}
             records = [x for x in self.store.list_messages(scope_id, limit=120) if x.get('role') == 'user'
                        and x['id'] not in blocked_sources and not (x.get('metadata') or {}).get('forwarded')]
@@ -1755,7 +1764,7 @@ class SocialEngine:
                     return finish(reason='分析期间表达学习已关闭或权限已改变，结果已丢弃')
                 current = {x['id']: x for x in self.store.list_messages(scope_id, limit=200)}
                 catalog = self._catalog(scope_id, 'expression')
-                blocked_sources = self._blocked_sources(scope_id)
+                blocked_sources = self._withheld(scope_id)
                 blocked_terms = {item['term'] for item in catalog}
                 created = []
                 for item in output[:3]:
@@ -1861,6 +1870,8 @@ class ConversationFlow:
         self._debounce_windows = {}
         self._turn_locks = defaultdict(asyncio.Lock)
         self._active_group_entries = {}
+        # Per (chat, member): the reply now being written to them (see _join_reply).
+        self._writing = {}
         # Optional decorations never occupy the text job queue or its per-user
         # turn lock. Retain cancelled tasks until completion so churn cannot
         # create an unbounded population of tasks.
@@ -1928,6 +1939,13 @@ class ConversationFlow:
                     social._advance_request(actor_key, interrupt=True)
                     social._last_request.pop(actor_key, None)
                     social._open_requests.discard(actor_key)
+            joined = self._join_reply(scope_id, user_id, self._debounce_batches.get(key), {
+                'message': message, 'text': text, 'images': list(images or []), 'metadata': dict(metadata),
+                'direct': direct, 'reply_to_bot': reply_to_bot or metadata.get('reply_to_bot', False)})
+            if joined is not None:
+                if wait:
+                    await asyncio.shield(joined['future'])
+                return {'accepted': True, 'code': 'joined_reply'}
             return await self._queue_debounce(key, text, images, metadata, message,
                                               direct=direct, reply_to_bot=reply_to_bot, wait=wait)
         return await self._handle_observed(scope_id,user_id,text,images,metadata,message,
@@ -2098,9 +2116,11 @@ class ConversationFlow:
     async def _run_job(self, scope_id, metadata, batch, host, job_id):
         flow = self
         social = getattr(self.chat, 'social', None) or self._fallback
+        asked = {entry['message']['id'] for entry in batch.get('entries') or []}
 
         def current():
-            return not flow._closed and social._allowed(scope_id)
+            return (not flow._closed and social._allowed(scope_id)
+                    and not asked & flow.store.recalled_messages(scope_id))   # the request was taken back
 
         class Sender:
             """Lets the extension send into this chat, after the reply."""
@@ -2144,6 +2164,170 @@ class ConversationFlow:
             raise
         except Exception as exc:
             self.store.add_exception('extension_error', '扩展的回复后任务没有完成，文字回复不受影响', exc, scope_id=scope_id)
+
+    def _can_join(self, batch, entry, *, after=()):
+        """Whether this line of the same person may become part of a reply not yet begun."""
+        scope_id = entry['message']['scope_id']
+        config, scope = self.settings.get(), self.store.get_scope(scope_id)
+        text, metadata = entry['text'], entry['metadata']
+        entries = [*batch['entries'], *after]
+        if not batch.get('debounced') or not resolved_debounce(config, scope)['merge_followups'] or len(entries) >= 8:
+            return False
+        if sum(len(item['text']) + 1 for item in entries) + len(text) > 12000 or _replacement(text):
+            return False
+        if metadata.get('mentioned_user_ids') or (metadata.get('reply_to_id') and not metadata.get('reply_to_bot')):
+            return False        # said to someone else
+        if any(item['metadata'].get('schedule_release') for item in (*entries, entry)):
+            return False        # a held message reports back on its own delivery
+        command = getattr(self.chat, 'is_local_command', None)
+        if text.lstrip().startswith('/') or (callable(command) and command(scope_id, text)):
+            return False
+        if entry['images']:
+            pictures = {image for item in (*entries, entry) for image in item['images']}
+            if (len(pictures) > config.get('context', {}).get('max_images', 3)
+                    or not resolve_model(config, 'chat', model_id=scope.get('model_id') or None).get('vision')):
+                return False
+        social = getattr(self.chat, 'social', None) or self._fallback
+        return social.request_current(scope_id, str(entry['message']['user_id']), batch.get('generation'))
+
+    def _take_in(self, batch, entries):
+        """Add lines to a reply not yet begun; _settle then waits for the person to finish."""
+        batch['entries'].extend(entries)
+        if batch.get('window') is not None:
+            batch['window']['entries'].extend(entries)
+        first = batch.get('input_metadata') or {}
+        batch['input_metadata'] = dict(first, **{
+            **entries[-1]['metadata'], 'flow_trace_id': first.get('flow_trace_id'),
+            'images': list(dict.fromkeys(image for entry in batch['entries'] for image in entry['images'])),
+            'at_bot': any(entry['metadata'].get('at_bot') for entry in batch['entries']),
+            'reply_to_bot': any(entry['metadata'].get('reply_to_bot') for entry in batch['entries'])})
+        batch['joined'] = batch.get('joined', 0) + len(entries)
+        batch['joined_at'] = time.monotonic()
+        batch.setdefault('joined_since', batch['joined_at'])
+
+    def _join_reply(self, scope_id, user_id, window, entry):
+        """Let one more line of the person being answered join the reply, when nothing of it exists yet.
+
+        Without this the reply that is about to start answers only the first
+        lines, and a second one follows for the rest (80 of 1320 replies in
+        two weeks on the server). A model request already out is dropped and
+        sent again once; after its first word, or once a command or tool ran,
+        the line waits for its own turn as before. Returns the reply it joined.
+        """
+        batch = self._writing.get((scope_id, str(user_id)))
+        if batch is None or batch.get('withdrawn') or not self._can_join(batch, entry):
+            return None
+        if window is not None and any(str(item['message']['user_id']) == str(user_id) for item in window['entries']):
+            return None         # an earlier line of theirs is waiting already; keep the order
+        turn = batch.get('turn')
+        if turn is not None:
+            if turn.begun or turn.acted or turn.ending or turn.task.done() or batch.get('rewritten'):
+                return None
+            batch['rewritten'] = True
+            turn.stop('followup')
+        self._take_in(batch, [entry])
+        return batch
+
+    def _join_waiting(self, key, batch):
+        """The same for lines that arrived while the Planner was still deciding on this reply."""
+        scope_id, user_id = key
+        window = batch.get('window')
+        waiting = self._debounce_batches.get(window['key']) if window is not None else None
+        if waiting is None or waiting is window or waiting['sealed']:
+            return
+        taken = []
+        for entry in waiting['entries']:
+            if str(entry['message']['user_id']) != user_id:
+                continue
+            if not self._can_join(batch, entry, after=taken):
+                break
+            taken.append(entry)
+        if not taken:
+            return
+        waiting['entries'][:] = [entry for entry in waiting['entries'] if all(entry is not item for item in taken)]
+        waiting['chars'] = sum(len(entry['text']) + 1 for entry in waiting['entries'])
+        waiting['joined'] = True
+        waiting.pop('warmed', None)
+        waiting['ready'].set()
+        self._take_in(batch, taken)
+
+    async def _settle(self, scope_id, batch):
+        """Wait, as for any merged input, until the person who added something has finished."""
+        if batch.get('joined_at') is None:
+            return
+        while not self._closed and not batch.get('withdrawn') and len(batch['entries']) < 8:
+            options = resolved_debounce(self.settings.get(), self.store.get_scope(scope_id))
+            end = min(batch['joined_at'] + options['seconds'], batch['joined_since'] + options['max_wait_seconds'])
+            if (remaining := end - time.monotonic()) <= 0:
+                break
+            await asyncio.sleep(min(remaining, .25))
+        batch['joined_at'] = None
+        batch.pop('joined_since', None)
+        try:
+            self.store.add_event('qq_followup', '对方补充了内容，合并后一起回复', scope_id=scope_id,
+                                 input_count=len(batch['entries']), joined=batch['joined'],
+                                 rewritten=bool(batch.get('rewritten')),
+                                 flow_trace_id=(batch.get('input_metadata') or {}).get('flow_trace_id'),
+                                 source_ids=[entry['message']['id'] for entry in batch['entries']])
+        except Exception:
+            pass  # Diagnostic writes must not discard an accepted request.
+
+    async def _write(self, batch, respond):
+        """One try at the reply: its result, or None when it was stopped to start over or to say nothing."""
+        turn = ReplyTurn()
+
+        async def run():
+            with writing(turn):
+                return await respond()
+        turn.task = asyncio.create_task(run())
+        batch['turn'] = turn
+        try:
+            result = await turn.task
+        except asyncio.CancelledError:
+            if not turn.ending or asyncio.current_task().cancelling():
+                raise
+            return None
+        except Exception:
+            if not turn.ending:
+                raise
+            return None
+        finally:
+            batch.update(turn=None, acted=turn.acted)
+        return None if turn.ending else result
+
+    def withdraw(self, scope_id, message_id):
+        """A message was taken back: take it out of everything that has not gone out yet.
+
+        Others merged with it are still answered: a window being collected goes
+        on without it, and one already being decided on or answered is decided
+        again (see _flush_debounce).
+        """
+        def kept(entries):
+            return [entry for entry in entries if entry['message']['id'] != message_id]
+        for window in list(self._debounce_windows.values()):
+            if window['key'][0] != scope_id or len(remaining := kept(window['entries'])) == len(window['entries']):
+                continue
+            window['entries'][:] = remaining
+            window['chars'] = sum(len(entry['text']) + 1 for entry in remaining)
+            window['withdrawn'] = True
+            window.pop('warmed', None)
+            window['ready'].set()
+        planning = self._planner_batches.get(scope_id)
+        if planning is not None:
+            planning['entries'] = [entry for entry in planning['entries'] if entry[4]['id'] != message_id]
+        for key, batch in self._batches.items():
+            if key[0] == scope_id:
+                batch['entries'] = kept(batch['entries'])
+        for key, batch in self._writing.items():
+            if key[0] != scope_id or len(kept(batch['entries'])) == len(batch['entries']):
+                continue
+            batch['withdrawn'] = True
+            turn = batch.get('turn')
+            if turn is not None and not turn.acted and not turn.ending and not turn.task.done():
+                turn.stop('recalled')
+        schedule = getattr(self, 'schedule_delivery', None)
+        if schedule is not None:
+            schedule.withdraw(scope_id, message_id)
 
     def _discard_debounce(self, key, user_id=None):
         if user_id is not None:
@@ -2278,55 +2462,11 @@ class ConversationFlow:
                 await self._wait_debounce(key, batch)
                 if self._debounce_batches.get(key) is batch:
                     self._debounce_batches.pop(key, None)
-                if not self._debounce_current(key, batch):
-                    return
-                from .db import message_fingerprint
-                social = getattr(self.chat, 'social', None) or self._fallback
-                blocked = social._blocked_sources(scope_id)
-                entries = batch['entries']
-                for entry in entries:
-                    original = entry['message']
-                    try:
-                        current = self.store.get_message(original['id'])
-                    except KeyError:
+                while True:
+                    batch['withdrawn'] = False
+                    result = await self._dispatch_window(key, batch) or result
+                    if not batch['withdrawn'] or not batch['entries'] or batch.get('answered'):
                         return
-                    if original['id'] in blocked or message_fingerprint(current) != message_fingerprint(original):
-                        return
-                if not entries:
-                    return
-                user_id = str(entries[-1]['message']['user_id'])
-                text = '\n'.join(entry['text'] for entry in entries)
-                images = list(dict.fromkeys(image for entry in entries for image in entry['images']))
-                batch['direct'] = any(entry.get('direct') for entry in entries)
-                batch['reply_to_bot'] = any(entry.get('reply_to_bot') for entry in entries)
-                metadata = dict(entries[-1]['metadata'], images=images, flow_trace_id=batch['trace_id'],
-                                at_bot=any(entry['metadata'].get('at_bot') for entry in entries),
-                                reply_to_bot=batch['reply_to_bot'],
-                                schedule_release=any(entry['metadata'].get('schedule_release') for entry in entries),
-                                merged_message_ids=[entry['message']['id'] for entry in entries])
-                plan_text = text
-                if key[1] == 'group' and len({entry['message']['user_id'] for entry in entries}) > 1:
-                    plan_text = '\n'.join(f"[说话人 {entry['message']['user_id']}] {entry['text']}" for entry in entries)
-                message = dict(entries[-1]['message'], content=plan_text, metadata=metadata)
-                if len(entries) > 1:
-                    try:
-                        self.store.add_event('qq_debounce', '已合并连续输入，只启动一轮回复',
-                            scope_id=scope_id, input_count=len(entries),
-                            flow_trace_id=batch['trace_id'], source_ids=[entry['message']['id'] for entry in entries],
-                            group_unified=key[1] == 'group', participant_count=len({entry['message']['user_id'] for entry in entries}),
-                            collection_ms=round((time.monotonic() - batch['created_at']) * 1000))
-                    except Exception:
-                        pass  # Diagnostic writes must not discard an accepted request.
-                if key[1] == 'group':
-                    self._active_group_entries[scope_id] = entries
-                try:
-                    result = await self._handle_observed(scope_id, user_id, text, images, metadata, message,
-                        direct=batch['direct'], reply_to_bot=batch['reply_to_bot'], wait=True,
-                        batched=True, collected=entries, debounced=True,
-                        debounce_ms=batch.get('debounce_ms', 0))
-                finally:
-                    if self._active_group_entries.get(scope_id) is entries:
-                        self._active_group_entries.pop(scope_id, None)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -2337,12 +2477,67 @@ class ConversationFlow:
                 self._debounce_batches.pop(key, None)
             self._debounce_counts[scope_id] = max(0, self._debounce_counts[scope_id] - 1)
             self._debounce_keys[key] = max(0, self._debounce_keys[key] - 1)
+            if batch.get('joined') and not batch['entries']:
+                result = {'accepted': True, 'code': 'joined_reply'}
             if not batch['future'].done():
                 batch['future'].set_result(result)
             self._debounce_futures.discard(batch['future'])
             self._debounce_windows.pop(batch['future'], None)
 
-    async def _handle_observed(self, scope_id, user_id, text, images, metadata, message, *, direct=False, reply_to_bot=False, wait=True, batched=False, collected=None, debounced=False, debounce_ms=0):
+    async def _dispatch_window(self, key, batch):
+        """Decide on, and answer, what one collecting window holds now. None when nothing of it stands."""
+        from .db import message_fingerprint
+        scope_id, _user_id = key
+        if not self._debounce_current(key, batch):
+            return None
+        social = getattr(self.chat, 'social', None) or self._fallback
+        blocked = social._withheld(scope_id)
+        entries = batch['entries']
+        for entry in entries:
+            original = entry['message']
+            try:
+                current = self.store.get_message(original['id'])
+            except KeyError:
+                return
+            if original['id'] in blocked or message_fingerprint(current) != message_fingerprint(original):
+                return
+        if not entries:
+            return
+        user_id = str(entries[-1]['message']['user_id'])
+        text = '\n'.join(entry['text'] for entry in entries)
+        images = list(dict.fromkeys(image for entry in entries for image in entry['images']))
+        batch['direct'] = any(entry.get('direct') for entry in entries)
+        batch['reply_to_bot'] = any(entry.get('reply_to_bot') for entry in entries)
+        metadata = dict(entries[-1]['metadata'], images=images, flow_trace_id=batch['trace_id'],
+                        at_bot=any(entry['metadata'].get('at_bot') for entry in entries),
+                        reply_to_bot=batch['reply_to_bot'],
+                        schedule_release=any(entry['metadata'].get('schedule_release') for entry in entries),
+                        merged_message_ids=[entry['message']['id'] for entry in entries])
+        plan_text = text
+        if key[1] == 'group' and len({entry['message']['user_id'] for entry in entries}) > 1:
+            plan_text = '\n'.join(f"[说话人 {entry['message']['user_id']}] {entry['text']}" for entry in entries)
+        message = dict(entries[-1]['message'], content=plan_text, metadata=metadata)
+        if len(entries) > 1:
+            try:
+                self.store.add_event('qq_debounce', '已合并连续输入，只启动一轮回复',
+                    scope_id=scope_id, input_count=len(entries),
+                    flow_trace_id=batch['trace_id'], source_ids=[entry['message']['id'] for entry in entries],
+                    group_unified=key[1] == 'group', participant_count=len({entry['message']['user_id'] for entry in entries}),
+                    collection_ms=round((time.monotonic() - batch['created_at']) * 1000))
+            except Exception:
+                pass  # Diagnostic writes must not discard an accepted request.
+        if key[1] == 'group':
+            self._active_group_entries[scope_id] = entries
+        try:
+            return await self._handle_observed(scope_id, user_id, text, images, metadata, message,
+                direct=batch['direct'], reply_to_bot=batch['reply_to_bot'], wait=True,
+                batched=True, collected=entries, debounced=True,
+                debounce_ms=batch.get('debounce_ms', 0), window=batch)
+        finally:
+            if self._active_group_entries.get(scope_id) is entries:
+                self._active_group_entries.pop(scope_id, None)
+
+    async def _handle_observed(self, scope_id, user_id, text, images, metadata, message, *, direct=False, reply_to_bot=False, wait=True, batched=False, collected=None, debounced=False, debounce_ms=0, window=None):
         scope = self.store.get_scope(scope_id)
         social = getattr(self.chat, 'social', None) or self._fallback
         key = (scope_id, str(user_id))
@@ -2413,7 +2608,7 @@ class ConversationFlow:
             batch = {'entries': [], 'future': asyncio.get_running_loop().create_future(), 'reason': decision['reason'],
                      'explicit': decision.get('explicit', False), 'generation': decision.get('generation'),
                      'planner': dict(decision), 'identity': identity, 'debounced': debounced, 'debounce_ms': debounce_ms,
-                     'input_metadata': metadata if debounced else None}
+                     'input_metadata': metadata if debounced else None, 'window': window}
             self._batches[key] = batch
             self._scope_jobs[scope_id] += 1
             task = asyncio.create_task(self._flush(key, batch))
@@ -2489,7 +2684,7 @@ class ConversationFlow:
             return 'planner_dependencies_changed'
         ids = {x['message']['id'] for x in batch['entries']}
         if (not _snapshot_current(self.store, scope_id, [x['message'] for x in batch['entries']])
-                or ids & social._blocked_sources(scope_id)):
+                or ids & social._withheld(scope_id)):
             return 'source_changed'
         dependencies = batch.get('dependencies')
         if dependencies is not None:
@@ -2553,7 +2748,7 @@ class ConversationFlow:
             if (not self.allowed(scope_id, user_id) or not social._allowed(scope_id)
                     or not social.request_current(scope_id, user_id, generation)
                     or (identity is not None and resolved_identity(self.settings.get(), self.store.get_scope(scope_id)) != identity)
-                    or message['id'] not in live or message['id'] in social._blocked_sources(scope_id)):
+                    or message['id'] not in live or message['id'] in social._withheld(scope_id)):
                 return False
             now = time.monotonic()
             if now - self._failure_at.get(scope_id, -float('inf')) < 30:
@@ -2657,6 +2852,56 @@ class ConversationFlow:
                 (getattr(self.chat, 'social', None) or self._fallback)._last_reply[scope_id] = time.monotonic()
         return bool(parts)
 
+    async def _generate(self, key, batch):
+        """Write the reply: (result, metadata, source IDs), or None when there is nothing to send.
+
+        The text is written once, and once more when the person added something
+        before its first word.
+        """
+        scope_id, user_id = key
+        if self._may_answer(scope_id, user_id, batch) and batch['entries']:
+            self._writing[key] = batch
+            self._join_waiting(key, batch)
+        while True:
+            await self._settle(scope_id, batch)
+            scope = self.store.get_scope(scope_id)
+            if not self._may_answer(scope_id, user_id, batch):
+                self._record_suppression(scope_id, user_id, batch, stage='before_generation')
+                return None
+            entries = batch['entries']
+            if not entries:
+                self._record_suppression(scope_id, user_id, batch, stage='before_generation', reason='empty_batch')
+                return None
+            ids = [x['message']['id'] for x in entries]
+            if not _snapshot_current(self.store, scope_id, [entry['message'] for entry in entries]):
+                self._record_suppression(scope_id, user_id, batch, stage='before_generation', reason='source_snapshot_changed')
+                return None
+            text = '\n'.join(x['text'] for x in entries)
+            if len(text) > 12000:
+                self._record_suppression(scope_id, user_id, batch, stage='before_generation', reason='merged_input_too_large')
+                return None
+            images = list(dict.fromkeys(img for x in entries for img in x['images']))
+            metadata = dict(batch.get('input_metadata') or entries[-1]['metadata'], existing_message_id=ids[-1], source_ids=ids, merged_message_ids=ids,
+                            reply_reason=batch['reason'], plan_action='reply', request_generation=batch.get('generation'),
+                            planner=batch['planner'])
+            if images and not resolve_model(self.settings.get(), 'chat', model_id=self.store.get_scope(scope_id).get('model_id') or None).get('vision'):
+                self._writing.pop(key, None)   # a fixed notice, nothing to add to
+                delivered = await self._emit_chunks(scope_id, user_id, '当前模型尚未开启图片输入，请补充文字或在设置中开启视觉。', metadata, batch)
+                if delivered:
+                    batch['outcome'] = 'delivered'
+                return None
+            if batch.get('debounced') and scope_id.startswith(('qq:group:', 'qqofficial:group:')):
+                respond = partial(self.chat.respond_group, scope_id, entries, metadata=metadata)
+            else:
+                respond = partial(self.chat.respond, scope_id, user_id, text, images=images, metadata=metadata)
+            result = await self._write(batch, respond)
+            if batch.get('withdrawn'):
+                batch['extension_jobs'] = requested_jobs(result or {})
+                self._record_suppression(scope_id, user_id, batch, stage='during_generation', reason='message_recalled')
+                return None
+            if result is not None:
+                return result, metadata, ids
+
     async def _flush(self, key, batch):
         scope_id, user_id = key
         started = time.monotonic()
@@ -2667,35 +2912,13 @@ class ConversationFlow:
             if self._batches.get(key) is batch:
                 self._batches.pop(key, None)
             async with self._locks[key]:
-                scope = self.store.get_scope(scope_id)
-                if not self._may_answer(scope_id, user_id, batch):
-                    self._record_suppression(scope_id, user_id, batch, stage='before_generation')
+                try:
+                    written = await self._generate(key, batch)
+                finally:
+                    self._writing.pop(key, None)   # from here on a new line gets a turn of its own
+                if written is None:
                     return
-                entries = batch['entries']
-                if not entries:
-                    self._record_suppression(scope_id, user_id, batch, stage='before_generation', reason='empty_batch')
-                    return
-                ids = [x['message']['id'] for x in entries]
-                if not _snapshot_current(self.store, scope_id, [entry['message'] for entry in entries]):
-                    self._record_suppression(scope_id, user_id, batch, stage='before_generation', reason='source_snapshot_changed')
-                    return
-                text = '\n'.join(x['text'] for x in entries)
-                if len(text) > 12000:
-                    self._record_suppression(scope_id, user_id, batch, stage='before_generation', reason='merged_input_too_large')
-                    return
-                images = list(dict.fromkeys(img for x in entries for img in x['images']))
-                metadata = dict(batch.get('input_metadata') or entries[-1]['metadata'], existing_message_id=ids[-1], source_ids=ids, merged_message_ids=ids,
-                                reply_reason=batch['reason'], plan_action='reply', request_generation=batch.get('generation'),
-                                planner=batch['planner'])
-                if images and not resolve_model(self.settings.get(), 'chat', model_id=self.store.get_scope(scope_id).get('model_id') or None).get('vision'):
-                    delivered = await self._emit_chunks(scope_id, user_id, '当前模型尚未开启图片输入，请补充文字或在设置中开启视觉。', metadata, batch)
-                    if delivered:
-                        batch['outcome'] = 'delivered'
-                    return
-                if batch.get('debounced') and scope_id.startswith(('qq:group:', 'qqofficial:group:')):
-                    result = await self.chat.respond_group(scope_id, entries, metadata=metadata)
-                else:
-                    result = await self.chat.respond(scope_id, user_id, text, images=images, metadata=metadata)
+                result, metadata, ids = written
                 batch['extension_jobs'] = requested_jobs(result)
                 batch['chat_timings'] = dict(result.get('timings') or {})
                 batch['logical_message_id'] = result.get('message_id')
@@ -2758,6 +2981,8 @@ class ConversationFlow:
             except Exception as withdraw_error:
                 self.store.add_exception('social_error', '被拒绝的消息未能移出对话', withdraw_error, scope_id=scope_id)
         finally:
+            if batch.get('window') is not None:
+                batch['window']['answered'] = bool(batch.get('confirmed_parts') or batch.get('acted')) or batch.get('outcome') in ('delivered', 'unknown')
             self._drop_jobs(batch)
             timing = {'debounce_ms': batch.get('debounce_ms', 0), 'flow_ms': round((time.monotonic() - started) * 1000, 1),
                       'planner_ms': batch.get('planner', {}).get('planner_ms', 0),

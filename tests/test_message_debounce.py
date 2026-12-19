@@ -8,6 +8,7 @@ import pytest
 
 from shiori.db import Store
 from shiori.profiles import resolve_scope, validate_profiles
+from shiori.reply_turn import reply_begun
 from shiori.settings import DEFAULTS, Settings, resolved_debounce
 from shiori.social import ConversationFlow, SocialEngine
 
@@ -51,6 +52,7 @@ class Chat:
         self.calls = []
         self.entered = asyncio.Event()
         self.blocker = None
+        self.begun = True       # a held reply has its first words already (see test_reply_followups)
 
     async def observe(self, scope_id, user_id, text, images=None, metadata=None):
         message = self.store.add_message(scope_id, str(user_id), 'user', text, **dict(metadata or {}, images=images or []))
@@ -71,6 +73,8 @@ class Chat:
         self.calls.append((scope_id, user_id, text, images, metadata, time.monotonic()))
         self.entered.set()
         if self.blocker and len(self.calls) == 1:
+            if self.begun:
+                reply_begun()
             await self.blocker.wait()
         reply = text
         record = self.store.add_message(scope_id, 'assistant', 'assistant', reply, source_ids=metadata['source_ids'])
@@ -368,14 +372,14 @@ async def test_duplicate_image_references_do_not_consume_extra_window_capacity(s
 
 def test_global_defaults_roundtrip_and_optional_profile_scope_inheritance(tmp_path):
     settings = Settings(tmp_path)
-    assert settings.get()['debounce'] == {'enabled': False, 'seconds': 3, 'max_wait_seconds': 30}
+    assert settings.get()['debounce'] == {'enabled': False, 'seconds': 3, 'max_wait_seconds': 30, 'merge_followups': True}
     settings.update({'debounce': {'enabled': True, 'seconds': 4}})
     profile = deepcopy(settings.get()['bot_profiles'])
     profile['items'][0]['values'].update(debounce_seconds=2, debounce_enabled=None)
     settings.update({'bot_profiles': profile})
     restored = Settings(tmp_path)
     effective = resolve_scope({'id': 'qq:private:303', 'profile_id': '', 'profile_overrides': []}, restored)
-    assert resolved_debounce(restored.get(), effective) == {'enabled': True, 'seconds': 2, 'max_wait_seconds': 30}
+    assert resolved_debounce(restored.get(), effective) == {'enabled': True, 'seconds': 2, 'max_wait_seconds': 30, 'merge_followups': True}
     effective = resolve_scope(dict(effective, debounce_enabled=False, profile_overrides=['debounce_enabled']), restored)
     assert resolved_debounce(restored.get(), effective)['enabled'] is False
 

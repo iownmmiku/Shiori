@@ -59,7 +59,7 @@ class MemoryLifecycle:
 
     def _pending(self,scope,user,limit=32,*,recent=False):
         cursor_at,cursor_id,_,_=self._state(scope,str(user))
-        blocked = self.store.blocked_memory_sources(scope) | set(self._details(scope,user).get('processed_source_ids',[]))
+        blocked = self.store.withheld_messages(scope) | set(self._details(scope,user).get('processed_source_ids',[]))
         with self.store._lock:
             anchor = self.store._conn.execute('SELECT rowid FROM messages WHERE scope_id=? AND user_id=? AND id=?', (scope,str(user),cursor_id)).fetchone()
             # Resolve the durable ID each time instead of persisting rowid.
@@ -113,7 +113,7 @@ class MemoryLifecycle:
             state=list(self._state(scope,user))
             processed=set(self._details(scope,user).get('processed_source_ids',[]))
             processed.update(item['id'] for item in ordered if item.get('role')=='user' and str(item.get('user_id'))==str(user))
-            blocked=self.store.blocked_memory_sources(scope)
+            blocked=self.store.withheld_messages(scope)
             anchor=self.store._conn.execute('SELECT rowid FROM messages WHERE scope_id=? AND user_id=? AND id=?',(scope,str(user),state[1])).fetchone()
             order=anchor[0] if anchor else 0
             # Recent successes can sit ahead of old backlog. Move the durable

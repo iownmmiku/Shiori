@@ -96,7 +96,8 @@ window.ShioriQQMonitor = (() => {
     const avatar = nickname ? Array.from(nickname)[0] : fallback;
     // Replace only the shared renderer's avatar element. Message content and
     // its escaping remain untouched, including any literal “你” in the text.
-    return html.replace('<div class="message-avatar">你</div>', `<div class="message-avatar" role="img" aria-label="${e("QQ 发送者：" + (nickname || item.user_id || fallback))}">${e(avatar)}</div>`);
+    const marked = item.recalled === true ? html.replace('<div class="message-label">', '<div class="message-label"><span class="qq-recalled" title="在 QQ 里已撤回，不再用于回复和记忆">已撤回</span>') : html;
+    return marked.replace('<div class="message-avatar">你</div>', `<div class="message-avatar" role="img" aria-label="${e("QQ 发送者：" + (nickname || item.user_id || fallback))}">${e(avatar)}</div>`);
   }
   function feedMarkup() {
     if (!selected) return '<div class="qq-empty"><strong>QQ 聊天监控</strong><p>从会话列表中选择群聊或私聊。</p></div>';

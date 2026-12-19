@@ -24,7 +24,7 @@ INTERVAL_SECONDS = 6 * 3600.0
 BATCH = 500
 PRUNED_KINDS = (
     'planner_timing', 'planner_local_skip', 'planner_prescreen', 'planner_error', 'planner_format_retry',
-    'qq_debounce', 'qq_ingress', 'qq_sent', 'qq_delivery', 'qq_output', 'qq_reply_timing', 'qq_outbox',
+    'qq_debounce', 'qq_followup', 'qq_ingress', 'qq_sent', 'qq_delivery', 'qq_output', 'qq_reply_timing', 'qq_outbox',
     'chat_timing', 'model_output_budget', 'memory_use', 'memory_extract_attempt', 'memory_extract_result',
     'loop_stall', 'link_unread')
 

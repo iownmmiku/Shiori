@@ -185,7 +185,8 @@ class TopicStarter:
             persona = {}
         name = identity.get('name') or persona.get('name') or '助手'
         lines = []
-        for item in recent[-RECENT_FOR_PROMPT:]:
+        recalled = self.store.recalled_messages(scope['id'])
+        for item in [item for item in recent if item['id'] not in recalled][-RECENT_FOR_PROMPT:]:
             text = str(item.get('content') or '').strip()
             if text:
                 speaker = name if item.get('role') == 'assistant' else (item.get('metadata') or {}).get('sender_name') or '成员'

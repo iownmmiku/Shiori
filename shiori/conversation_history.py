@@ -36,6 +36,9 @@ def reply_targets(store, scope_id, message):
             return
 
 
+RECALLED_QUOTE = '（这条消息已撤回）'       # shown in place of a quoted message that was taken back
+
+
 def align_rounds(records, *, turns=None, maximum=None):
     """Start on a user turn. A hard cap may omit a whole oversized old round."""
     records = list(records)
@@ -63,7 +66,7 @@ def time_history(chat, scope_id, user_id, text):
     start, end = window
     step = (end - start) / 4
     ids = []
-    blocked = json.dumps(sorted(chat.store.blocked_memory_sources(scope_id)))
+    blocked = json.dumps(sorted(chat.store.withheld_messages(scope_id)))
     with chat.store._lock:
         stamp = "julianday(COALESCE(json_extract(data,'$.sent_at'),json_extract(data,'$.received_at'),created_at))"
         for bucket in range(4):

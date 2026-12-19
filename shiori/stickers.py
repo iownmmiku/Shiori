@@ -507,7 +507,7 @@ class StickerLibrary:
         except KeyError: return False
         return (message['scope_id'] == record['scope_id'] and message.get('role') == 'user'
                 and message_fingerprint(message) == record['source_fingerprint']
-                and message['id'] not in (self.store.blocked_memory_sources(record['scope_id']) if blocked is None else blocked))
+                and message['id'] not in (self.store.withheld_messages(record['scope_id']) if blocked is None else blocked))
 
     def _visible(self, record, scope_id, blocked=None):
         """One shared library: a sticker may be sent in any chat the bot may
@@ -1072,7 +1072,7 @@ class StickerLibrary:
                 continue
             uploaded = item.get('origin') == 'upload'
             if not uploaded and item['scope_id'] not in blocked:
-                blocked[item['scope_id']] = self.store.blocked_memory_sources(item['scope_id'])
+                blocked[item['scope_id']] = self.store.withheld_messages(item['scope_id'])
             if self._visible(item, scope_id, None if uploaded else blocked[item['scope_id']]):
                 pool.append(item)
                 seen.add(item['hash'])

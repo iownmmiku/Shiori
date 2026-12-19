@@ -17,6 +17,7 @@ REASONS = {
     'private_not_allowed': '当前私聊被接收规则拦截，请检查黑名单/白名单；聊天权限与管理员权限分别设置',
     'scope_disabled': '当前会话已停用，请在会话设置中启用',
     'duplicate_message': '这条平台消息已经处理，不会重复回复',
+    'recalled': '消息还没处理完就被撤回，未保存也未回复',
     'empty_message': '消息没有可读取的文字或图片',
     'ingress_busy': '消息处理数量已满，本轮无法进入回复流程',
     'accepted': '消息已通过聊天权限检查，正在进入回复流程',

@@ -230,9 +230,13 @@ class ContextEngine:
             return True
 
         seen = set()
+        recalled = self.store.recalled_messages(scope_id)
         for original in history:
             if not isinstance(original, dict) or not original.get("id") or original["id"] in seen:
                 continue
+            if recalled and (original['id'] in recalled
+                             or recalled.intersection((original.get('metadata') or {}).get('source_ids') or [])):
+                continue  # Taken back in the chat, or a direct answer to a message that was.
             if not source(original["id"], set()):
                 continue
             current = load(original['id'])

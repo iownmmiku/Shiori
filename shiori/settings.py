@@ -69,7 +69,8 @@ DEFAULTS = {
                     'input_notify': False},
     'budget': {'daily_tokens': 100000, 'daily_cost': 0.0},
     'time': {'timezone': 'Asia/Shanghai', 'awareness_enabled': True},
-    'debounce': {'enabled': False, 'seconds': 3, 'max_wait_seconds': 30},
+    # merge_followups: what the same person adds before her first word joins the reply being written.
+    'debounce': {'enabled': False, 'seconds': 3, 'max_wait_seconds': 30, 'merge_followups': True},
     'memory': {'semantic_enabled': False, 'embedding_model': '', 'embedding_price': 0.0,
                'top_k': 5, 'auto_review': True, 'organization_enabled': True,
                'term_cache_mb':64, 'read_concurrency':2, 'read_queue_limit':32,
@@ -818,7 +819,7 @@ class Settings:
             if updated['planner'].get('local_filter', 'on') not in ('off', 'shadow', 'on'):
                 raise ValueError('本地预筛须为 off、shadow 或 on')
             debounce = updated['debounce']
-            if type(debounce['enabled']) is not bool:
+            if type(debounce['enabled']) is not bool or type(debounce['merge_followups']) is not bool:
                 raise ValueError('消息防抖开关须为布尔值')
             for key, low, high in (('seconds', .1, 60), ('max_wait_seconds', 1, 300)):
                 value = debounce[key]

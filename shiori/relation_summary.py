@@ -96,9 +96,11 @@ class RelationSummaries:
                 "SELECT created_at, role, data FROM messages WHERE scope_id=? AND created_at>? AND role IN ('user','assistant') "
                 "ORDER BY created_at DESC, rowid DESC LIMIT ?", (scope_id, through, MESSAGES_MAX)).fetchall()[::-1]
         messages = []
+        withheld = self.store.withheld_messages(scope_id)
         for created_at, role, raw in rows:
             data = json.loads(raw)
-            if (data.get('metadata') or {}).get('failure_feedback'):
+            meta = data.get('metadata') or {}
+            if meta.get('failure_feedback') or data['id'] in withheld or withheld.intersection(meta.get('source_ids') or []):
                 continue
             text = ' '.join(str(data.get('content') or '').split())[:MESSAGE_CHARS]
             if text:

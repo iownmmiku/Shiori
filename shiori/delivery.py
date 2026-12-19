@@ -210,7 +210,7 @@ class DeliveryLedger:
         fingerprints=record.get('message_fingerprints')
         if (not self.has_snapshot(record) or keys is None or not isinstance(fingerprints,dict)
                 or set(fingerprints)!=keys):return False
-        if set(record['source_ids']) & social._blocked_sources(scope):return False
+        if set(record['source_ids']) & self.store.withheld_messages(scope):return False
         try:
             rows={row['id']:row for row in self.store.ordered_messages(keys,scope_id=scope)}
             if set(rows)!=keys or any(_delivery_fingerprint(rows[key])!=fingerprints[key] for key in keys):return False

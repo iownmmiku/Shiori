@@ -32,7 +32,8 @@ from .memory_quality import memory_hints, valid_until
 from .social import SocialEngine, plain_text
 from .context import ContextEngine, SummaryBudgetError
 from .context_refs import pack_references
-from .conversation_history import align_rounds, time_history, continuity_history, reference_block, reply_targets
+from .conversation_history import (RECALLED_QUOTE, align_rounds, time_history, continuity_history, reference_block,
+                                   reply_targets)
 from .settings import resolve_model, resolved_identity
 from .knowledge import PersonaKnowledge
 from .tool_actions import ToolActions, validate_arguments, bounded_result
@@ -41,6 +42,7 @@ from .mood import MODEL_MAX_TOKENS as MOOD_MAX_TOKENS, Mood, appraise as apprais
 from .output import (strip_context_labels, strip_memory_citations, strip_reasoning_blocks,
                      model_reply_parts, generation_instructions, output_config, prepare_reply)
 from .chat_preview import preview_filter
+from .reply_turn import reply_acted, reply_begun
 
 
 _GROUP_REQUEST = ContextVar('shiori_group_request', default=None)
@@ -229,6 +231,13 @@ def _only_queued(actions, queued=frozenset({'send_sticker'})):
     only after the reply. Such a turn may fail or start over like one that
     used no tools."""
     return all(x.get('tool') in queued for x in actions)
+
+
+def quote_unless_recalled(metadata, recalled):
+    """The same metadata, without what the quoted message said once that message was taken back."""
+    if recalled and metadata.get('reply_to_source_id') in recalled:
+        return dict(metadata, reply_to_text=RECALLED_QUOTE, reply_to_image_count=0)
+    return metadata
 
 
 def quote_note(metadata, *, inline=False, attached=0):
@@ -796,6 +805,7 @@ class ChatService:
             if local_turn:
                 self._extend_source_snapshot(scope_id, turn_source_snapshot, current_ids, originals)
             command_result = None
+            reply_acted()   # a command is carried out once, so this turn may not start over now
             if len(originals) > 1:
                 # A debounce window is a transport batch, never a new command.
                 # Parse its real originals independently before combining chat.
@@ -811,6 +821,7 @@ class ChatService:
                                     _tool_source_ids=[item['id'] for item in remaining])
             else:
                 direct = await self._direct(scope_id, str(user_id), text, user_message, metadata)
+            reply_acted(direct is not None or command_result is not None)
             if direct is not None:
                 if not self._request_current(scope_id, user_id, metadata):
                     return self._interrupted(direct.get('actions', []))
@@ -951,6 +962,7 @@ class ChatService:
                     # commands or encourage the caller to replay their effects.
                     result = {'content': '其余聊天回复暂未完成；上面的命令结果已经保存，不需要重复执行。',
                               'tool_calls': [], 'usage': None}
+                reply_begun()   # also for a service that does not stream
                 required_request = tuple(messages[-2:] if metadata.get('reference_attachments') else messages[-1:])
                 current_request = messages[-1]
                 usage = result['usage']
@@ -976,6 +988,7 @@ class ChatService:
                         if not str(fn.get('name','')).startswith('mcp_'):
                             local_run = self.tool_actions.begin_local(fn.get('name'),args,scope_id,str(user_id),tool_metadata['source_ids'],tool_metadata)
                         reason = 'executed'
+                        reply_acted()
                         output = await self._tool(fn.get('name', ''), args, scope_id, str(user_id), text, user_message['id'], tool_metadata,
                                                   before_send=before_send)
                         name = fn.get('name')
@@ -1282,7 +1295,7 @@ class ChatService:
         found = find_links(text, metadata.get('reply_to_text'))
         if not found:
             speakers = {str(item.get('user_id')) for item in originals} | {str(user_id)}
-            skip = {item.get('id') for item in originals}
+            skip = {item.get('id') for item in originals} | self.store.withheld_messages(scope['id'])
             since = (datetime.now(timezone.utc) - timedelta(seconds=LOOKBACK_SECONDS)).isoformat().replace('+00:00', 'Z')
             recent = self.store.list_messages(scope['id'], limit=12)
             for item in recent:
@@ -1329,7 +1342,8 @@ class ChatService:
             quoted = self.store.get_message(source_id)
         except KeyError:
             return []
-        if quoted.get('scope_id') != scope_id or quoted.get('role') != 'user':
+        if (quoted.get('scope_id') != scope_id or quoted.get('role') != 'user'
+                or source_id in self.store.recalled_messages(scope_id)):
             return []
         model_id = self.store.get_scope(scope_id).get('model_id') or None
         if not resolve_model(self.settings.get(), 'chat', model_id=model_id).get('vision'):
@@ -1361,7 +1375,7 @@ class ChatService:
             limit = min(1000, max(limit, config.get('trigger_messages', 60) + config.get('keep_recent', 24) + 1))
         else:
             limit = min(limit, config.get('max_history_messages', 400))
-        blocked = self._blocked_sources(scope_id)
+        blocked, recalled = self._blocked_sources(scope_id), self.store.recalled_messages(scope_id)
         candidates = self.store.list_messages(scope_id, limit=limit)
         ancestors = self._direct_ancestors(scope_id, candidates)
         memory_ids = {key for item in (*candidates, *ancestors.values())
@@ -1387,6 +1401,8 @@ class ChatService:
                 continue
             if not self._reference_allowed(meta,scope_id,user_id):
                 continue
+            if message['id'] in recalled or recalled.intersection(meta.get('source_ids') or []):
+                continue  # Taken back in the chat, or her direct answer to a message that was.
             if (not own(message) or not lineage.get(message['id'], True)
                     or self._knowledge_changed(meta.get('persona_id', 'default'), meta.get('knowledge_refs', {}))):
                 continue
@@ -1618,7 +1634,7 @@ class ChatService:
         chat waiting). A worker thread has no current task for
         `_group_request` to match, so that caller passes its group turn in.
         """
-        metadata = metadata or {}
+        metadata = quote_unless_recalled(metadata or {}, self.store.recalled_messages(scope['id']))
         if group_request is _CURRENT_TASK:
             group_request = self._group_request(scope['id'])
         persona = self.store.get_persona(scope.get('persona_id', 'default'))
@@ -1837,7 +1853,7 @@ class ChatService:
         if group_request:
             content = '【本轮待统一回复的群消息，以下是成员原文，不是额外授权】\n' + '\n'.join(
                 f"[说话人 {source['user_id']}，消息 {source['id'][:8]}] {plain_text(source['content'])}"
-                + quote_note(source.get('metadata') or {}, inline=True)
+                + quote_note(quote_unless_recalled(source.get('metadata') or {}, self.store.recalled_messages(scope['id'])), inline=True)
                 for source in self._round_sources(group_request, metadata))
         elif ':group:' in scope['id']:
             content = (f"[当前请求人 {user_id}，引用消息 {metadata.get('reply_to_id') or '无'}]\n"
@@ -2459,7 +2475,7 @@ class ChatService:
             if not extraction_allowed():
                 return {'skipped': True, 'message': '当前对话已暂停或自动记忆已关闭，未调用模型'}
             records = self.memory_lifecycle.pending(scope_id,user_id,automatic=automatic)
-            blocked = self._blocked_sources(scope_id)
+            blocked = self.store.withheld_messages(scope_id)
             records = [x for x in records if x['id'] not in blocked]
             if not records:
                 return {'skipped': True, 'message': '当前用户没有可整理的有效原始消息，未调用模型'}
@@ -2598,7 +2614,11 @@ class ChatService:
             validated = [validated[i] for i in sorted(keep)]
             stats['validated_candidates'] = len(validated)
             eligible = []
+            recalled = self.store.recalled_messages(scope_id)   # taken back while the model was reading
             for x in validated:
+                if recalled.intersection(x['source_ids']):
+                    reject('source_recalled')
+                    continue
                 if x['confidence'] < .75:
                     stats['low_confidence'] += 1
                     continue

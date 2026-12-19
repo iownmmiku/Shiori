@@ -24,6 +24,7 @@ from .timezones import day_bounds, refresh_dispatch_time
 from .model_stream import (receive_chat, StreamStalledError, ModelStreamError, IncompleteModelStreamError, UpstreamStreamError,
                            usage_token_count, preserve_completed_body)
 from .chat_preview import emit_preview, preview_active
+from .reply_turn import reply_begun
 from .timing import add_duration, first_token
 
 
@@ -1016,7 +1017,8 @@ class Provider:
                             response, ttft_ms = await receive_chat(client, url, payload, headers,
                                 idle_seconds=first_token_seconds if uncertain_fallback else max(first_token_seconds, FIRST_TOKEN_DEFAULT_SECONDS),
                                 first_token_seconds=first_token_seconds, check=lambda: self._check_send(before_send),
-                                on_event=preview if purpose == 'chat' and preview_active() else None)
+                                on_event=preview if purpose == 'chat' and preview_active() else None,
+                                on_first=reply_begun if purpose == 'chat' else None)
                         else:
                             response = await client.post(url, json=payload, headers=headers)
                         mark_model_stage('response')
