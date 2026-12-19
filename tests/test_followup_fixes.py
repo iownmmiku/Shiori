@@ -43,11 +43,11 @@ def test_tray_notification_is_nonblocking_and_has_no_messagebox(monkeypatch):
     from shiori import notifications
     called=threading.Event();release=threading.Event()
     def notify(message,title):
-        called.set();release.wait(2)
+        called.set();release.wait(60)
     monkeypatch.setattr(notifications,'os',SimpleNamespace(name='nt'))
     try:
         assert notifications.notify_info('fallback',tray=SimpleNamespace(notify=notify)) is True
-        assert called.wait(1) and not release.is_set()
+        assert called.wait(30) and not release.is_set()
     finally:release.set()
 
 
@@ -64,7 +64,7 @@ def test_temporary_tray_notification_is_removed_without_a_dialog(monkeypatch):
     monkeypatch.setitem(sys.modules,'pystray',SimpleNamespace(Icon=Icon))
     monkeypatch.setattr('shiori.brand.tray_image',lambda:object())
     assert notifications.notify_info('browser mode',lifetime=0)
-    assert stopped.wait(1)
+    assert stopped.wait(30)
     assert seen==[('browser mode','Shiori',True)]
 
 
@@ -127,12 +127,12 @@ async def test_memory_workers_stay_bounded_after_repeated_cancellation(tmp_path,
         with lock:
             started+=1
             if started==2:ready.set()
-        if not release.wait(5):raise RuntimeError('test worker was not released')
+        if not release.wait(60):raise RuntimeError('test worker was not released')
         return []
     monkeypatch.setattr(engine,'_rank_snapshot',rank)
     tasks=[asyncio.create_task(engine._rank_async('web:default','owner',{},'test')) for _ in range(32)]
     try:
-        assert await asyncio.to_thread(ready.wait,2)
+        assert await asyncio.to_thread(ready.wait,30)
         assert engine._pending_reads==32 and started==2
         with pytest.raises(ValueError,match='队列已满'):
             await engine._rank_async('web:default','owner',{},'overflow')
@@ -173,6 +173,6 @@ async def test_resume_double_click_reuses_active_task(tmp_path):
     first=runs.resume(original['id']);second=runs.resume(original['id'])
     assert first['id']==second['id']
     try:
-        await asyncio.wait_for(entered.wait(),1)
+        await asyncio.wait_for(entered.wait(),30)
         assert len(runs._tasks)==1
     finally:release.set();await runs.close()

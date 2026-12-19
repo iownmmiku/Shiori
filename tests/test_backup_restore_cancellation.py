@@ -22,7 +22,7 @@ def test_cancelled_restore_drains_threads_and_keeps_maintenance(tmp_path, monkey
         held.update(source=source, folder=destination.parent)
         entered.set()
         try:
-            assert release.wait(10)
+            assert release.wait(60)
             assert not source.closed and destination.parent.exists()
             return original_spool(source, destination)
         finally:
@@ -35,7 +35,7 @@ def test_cancelled_restore_drains_threads_and_keeps_maintenance(tmp_path, monkey
         held.update(folder=folder)
         entered.set()
         try:
-            assert release.wait(10)
+            assert release.wait(60)
             assert path.is_file() and folder.is_dir()
             return original_extract(path, folder)
         finally:
@@ -58,7 +58,7 @@ def test_cancelled_restore_drains_threads_and_keeps_maintenance(tmp_path, monkey
             held.update(folder=candidate.parent)
             entered.set()
             try:
-                assert release.wait(10)
+                assert release.wait(60)
                 assert candidate.is_file(), 'candidate was cleaned under its active thread'
                 result = original_restore(candidate, validate_only=validate_only)
                 if phase == 'rollback':

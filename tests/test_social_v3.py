@@ -242,7 +242,7 @@ async def test_topic_move_during_model_reply_suppresses_old_unsolicited_answer(s
     store.upsert_scope({'id': 'qq:group:202', 'activity': 'active', 'merge_window_ms': 0, 'plan_enabled': True})
     chat.blocker = asyncio.Event()
     first = asyncio.create_task(bridge.handle_event(event(1, '电脑显示器如何维修？')))
-    await asyncio.wait_for(chat.entered.wait(), 3)
+    await asyncio.wait_for(chat.entered.wait(), 30)
     for index, text in enumerate(['今晚火锅菜单', '牛肉羊肉都想吃', '餐厅已经预定好了']):
         await bridge.handle_event(event(10 + index, text, user=404 + index % 2))
     chat.blocker.set()

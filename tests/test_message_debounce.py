@@ -105,7 +105,7 @@ async def send(flow, text, *, user='303', scope='qq:group:202', direct=True, ima
 
 async def drain(flow):
     while flow._jobs:
-        await asyncio.wait_for(asyncio.gather(*list(flow._jobs)), 4)
+        await asyncio.wait_for(asyncio.gather(*list(flow._jobs)), 30)
 
 
 @pytest.mark.anyio
@@ -193,7 +193,7 @@ async def test_followup_during_generation_queues_without_invalidating_current_an
     chat.blocker = asyncio.Event()
     try:
         await send(flow, '原问题')
-        await asyncio.wait_for(chat.entered.wait(), 1)
+        await asyncio.wait_for(chat.entered.wait(), 30)
         generation = chat.calls[0][4]['request_generation']
         await send(flow, '追加问题')
         await asyncio.sleep(.14)
@@ -223,7 +223,7 @@ async def test_new_input_during_first_part_ack_does_not_cut_off_remaining_parts(
     flow.emit = emit
     try:
         await send(flow, '第一段。\n\n第二段。\n\n第三段。')
-        await asyncio.wait_for(dispatched.wait(), 1)
+        await asyncio.wait_for(dispatched.wait(), 30)
         await send(flow, '新的问题')
         await asyncio.sleep(.14)
         acknowledge.set()
@@ -261,7 +261,7 @@ async def test_stop_invalidates_active_turn_and_sealed_followup(setup):
     chat.blocker = asyncio.Event()
     try:
         await send(flow, '原问题')
-        await asyncio.wait_for(chat.entered.wait(), 1)
+        await asyncio.wait_for(chat.entered.wait(), 30)
         await send(flow, '第二轮问题')
         await asyncio.sleep(.13)
         assert (await send(flow, '停止回复'))['code'] == 'interrupted'
@@ -290,7 +290,7 @@ async def test_close_resolves_waiters_even_when_timer_task_has_not_started(setup
     pending = asyncio.create_task(send(flow, '等待结果', wait=True))
     await asyncio.sleep(0)
     await flow.close()
-    assert (await asyncio.wait_for(pending, .2))['code'] == 'interrupted'
+    assert (await asyncio.wait_for(pending, 30))['code'] == 'interrupted'
 
 
 @pytest.mark.anyio

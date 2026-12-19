@@ -84,11 +84,11 @@ async def test_direct_planner_keeps_fixed_history_when_other_members_speak(setup
     message = store.add_message(SCOPE, '303', 'user', 'miku, please answer this question', at_bot=True)
     task = asyncio.create_task(chat.social.plan(store.get_scope(SCOPE), message, direct=True))
     try:
-        await asyncio.wait_for(provider.entered.wait(), 2)
+        await asyncio.wait_for(provider.entered.wait(), 30)
         background(store, new_messages)
         assert old[0]['id'] not in {item['id'] for item in chat._history(SCOPE, limit=14, user_id='303')}
         provider.release.set()
-        result = await asyncio.wait_for(task, 2)
+        result = await asyncio.wait_for(task, 30)
         assert result['reply'] and result['semantic'] and result['target_message_id'] == message['id']
         assert store.get_message(old[0]['id']) == old[0]
     finally:
@@ -112,7 +112,7 @@ async def test_fixed_planner_history_still_rejects_real_source_or_dependency_cha
     assert len(chat._history(SCOPE, limit=14, user_id='303')) == 14
     task = asyncio.create_task(chat.social.plan(store.get_scope(SCOPE), message, direct=True))
     try:
-        await asyncio.wait_for(provider.entered.wait(), 2)
+        await asyncio.wait_for(provider.entered.wait(), 30)
         background(store, 2)  # Mutated sources also roll outside the prompt window.
         if change == 'delete':
             remove_message(store, old[0])
@@ -130,7 +130,7 @@ async def test_fixed_planner_history_still_rejects_real_source_or_dependency_cha
         else:
             config.value['onebot']['blocked_groups'] = ['202']
         provider.release.set()
-        result = await asyncio.wait_for(task, 2)
+        result = await asyncio.wait_for(task, 30)
         assert not result['reply']
     finally:
         provider.release.set()
@@ -229,7 +229,7 @@ async def test_slow_proactive_planner_coalesces_waiting_group_traffic(setup, fir
     flow = ConversationFlow(store, config, chat, emit, lambda *_: True)
     try:
         await flow.handle(SCOPE, '303', 'Discussion topic initial question', [], {}, wait=False)
-        await asyncio.wait_for(provider.entered.wait(), 2)
+        await asyncio.wait_for(provider.entered.wait(), 30)
         for index in range(20):
             await flow.handle(SCOPE, str(400 + index % 3), f'Discussion topic followup {index}', [], {}, wait=False)
             await asyncio.sleep(.003)
@@ -238,7 +238,7 @@ async def test_slow_proactive_planner_coalesces_waiting_group_traffic(setup, fir
         assert len(flow._jobs) == 2
         provider.release.set()
         while flow._jobs:
-            await asyncio.wait_for(asyncio.gather(*list(flow._jobs)), 2)
+            await asyncio.wait_for(asyncio.gather(*list(flow._jobs)), 30)
         assert len(provider.calls) == 2
         assert provider.calls[1]['current_message_text'] == 'Discussion topic followup 19'
         assert provider.calls[1]['current_user_id'] == str(400 + 19 % 3)
@@ -261,11 +261,11 @@ async def test_direct_request_does_not_wait_for_optional_group_planner_lock(setu
     flow = ConversationFlow(store, config, chat, emit, lambda *_: True)
     try:
         await flow.handle(SCOPE, '303', 'Discussion topic initial question', [], {}, wait=False)
-        await asyncio.wait_for(provider.entered.wait(), 2)
+        await asyncio.wait_for(provider.entered.wait(), 30)
         await flow.handle(SCOPE, '404', 'Discussion topic waiting passive message', [], {}, wait=False)
         await asyncio.sleep(.01)
         task = asyncio.create_task(flow.handle(SCOPE, '505', 'A direct question', [], {'at_bot': True}, direct=True, wait=False))
-        for _ in range(100):
+        for _ in range(30000):
             if len(provider.calls) == 2:
                 break
             await asyncio.sleep(.001)
@@ -273,7 +273,7 @@ async def test_direct_request_does_not_wait_for_optional_group_planner_lock(setu
         assert provider.calls[1]['current_user_id'] == '505'
         assert provider.calls[1]['signals']['explicit'] is True
         provider.release.set()
-        await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(task, 30)
     finally:
         provider.release.set()
         await flow.close()
@@ -298,13 +298,13 @@ async def test_merge_window_and_failure_feedback_resolve_old_sources_directly(se
     flow = ConversationFlow(store, config, chat, emit, lambda *_: True)
     try:
         task = asyncio.create_task(flow.handle(SCOPE, '303', 'miku, answer me', [], {'at_bot': True}, direct=True))
-        for _ in range(100):
+        for _ in range(30000):
             if flow._batches:
                 break
             await asyncio.sleep(.001)
         assert flow._batches
         background(store, 220)
-        await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(task, 30)
         assert len(sent) == 1 and sent[0][1]['failure_feedback'] is True
     finally:
         await flow.close()

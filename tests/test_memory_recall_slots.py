@@ -44,7 +44,7 @@ async def test_backfill_gives_untouched_memories_a_vector(tmp_path, monkeypatch)
         return [[1.0, 0.0, 0.0, 0.0] for _ in texts]
 
     settings = deepcopy(DEFAULTS)
-    settings['memory']['semantic_enabled'] = True
+    settings['memory'].update(semantic_enabled=True, semantic_timeout_seconds=120)
     engine = MemoryEngine(store, settings, embedding_fn=embed)
     try:
         first = store.create_memory({'scope_id': 'web:default', 'user_id': 'owner', 'kind': 'fact', 'content': '小林喜欢抹茶'})

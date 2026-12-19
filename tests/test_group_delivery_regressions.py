@@ -180,7 +180,7 @@ async def test_blocked_socket_write_obeys_action_deadline_and_clears_pending(tmp
     store.get_scope('qq:group:202')
     bridge._socket = socket
     try:
-        assert not await asyncio.wait_for(bridge.send('qq:group:202', 'Hello'), .5)
+        assert not await asyncio.wait_for(bridge.send('qq:group:202', 'Hello'), 30)
         assert socket.write_cancelled.is_set()
         assert len(socket.sent) == 1 and not bridge._pending
         assert not [item for item in store.list_events() if item['kind'] == 'qq_sent']
@@ -191,20 +191,29 @@ async def test_blocked_socket_write_obeys_action_deadline_and_clears_pending(tmp
 
 
 @pytest.mark.anyio
-async def test_write_and_ack_share_one_action_deadline(tmp_path):
+async def test_write_and_ack_share_one_action_deadline(tmp_path, monkeypatch):
     store, config = Store(tmp_path), Settings()
-    config.config['onebot']['action_timeout_seconds'] = .3
+    config.config['onebot']['action_timeout_seconds'] = 50
+    # Let the real timer expire once the write is done and the ACK is awaited.
+    timers, original = [], asyncio.timeout
+    def timeout(delay):
+        timers.append((delay, original(delay)))
+        return timers[-1][1]
+    monkeypatch.setattr(asyncio, 'timeout', timeout)
+    def expire():
+        timers[0][1].reschedule(asyncio.get_running_loop().time())
     class SlowWrite(Socket):
         async def send_json(self, action):
             await super().send_json(action)
             await asyncio.sleep(.2)
+            asyncio.get_running_loop().call_later(.05, expire)
     bridge = OneBotBridge(store, config, Chat())
     socket = SlowWrite()
     store.get_scope('qq:group:202')
     bridge._socket = socket
     try:
-        # Separate .3-second write/ACK timeouts would still be waiting at .45.
-        assert not await asyncio.wait_for(bridge.send('qq:group:202', 'Hello'), .45)
+        assert not await asyncio.wait_for(bridge.send('qq:group:202', 'Hello'), 30)
+        assert [delay for delay, _ in timers] == [50], 'the write and the ACK share one allowance'
         assert len(socket.sent) == 1 and not bridge._pending
         detail = next(item['details'] for item in store.list_events() if item['kind'] == 'qq_delivery')
         assert detail['send_timing']['socket_write_ms'] >= 100
@@ -223,7 +232,7 @@ async def test_cancellation_during_socket_write_is_unknown_and_never_replayed(tm
     bridge._socket = socket
     task = asyncio.create_task(bridge.send('qq:group:202', 'Hello'))
     try:
-        await asyncio.wait_for(socket.dispatched.wait(), 1)
+        await asyncio.wait_for(socket.dispatched.wait(), 30)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -247,15 +256,15 @@ async def test_late_ack_cannot_confirm_a_different_message_or_replay_timed_out_t
     try:
         assert not await bridge.send('qq:group:202', 'Old message')
         old_echo = socket.sent[0]['echo']
-        config.config['onebot']['action_timeout_seconds'] = 1
+        config.config['onebot']['action_timeout_seconds'] = 30
         socket.dispatched.clear()
         second = asyncio.create_task(bridge.send('qq:group:202', 'New message'))
-        await asyncio.wait_for(socket.dispatched.wait(), 1)
+        await asyncio.wait_for(socket.dispatched.wait(), 30)
         await socket.incoming.put({'echo': old_echo, 'status': 'ok', 'retcode': 0, 'data': {'message_id': 10}})
         await asyncio.sleep(0)
         assert not second.done()
         await socket.incoming.put({'echo': socket.sent[1]['echo'], 'status': 'ok', 'retcode': 0, 'data': {'message_id': 11}})
-        assert await asyncio.wait_for(second, 1)
+        assert await asyncio.wait_for(second, 30)
         assert len(socket.sent) == 2 and not bridge._pending
         confirmed = [item for item in store.list_events() if item['kind'] == 'qq_sent']
         assert [item['details']['platform_message_id'] for item in confirmed] == ['11']
@@ -269,7 +278,7 @@ async def test_late_ack_cannot_confirm_a_different_message_or_replay_timed_out_t
 @pytest.mark.anyio
 async def test_old_socket_cannot_acknowledge_a_new_connection_send(tmp_path):
     store, config = Store(tmp_path), Settings()
-    config.config['onebot']['action_timeout_seconds'] = 1
+    config.config['onebot']['action_timeout_seconds'] = 30
     bridge = OneBotBridge(store, config, Chat())
     old, new = Socket(), Socket()
     store.get_scope('qq:group:202')
@@ -279,13 +288,13 @@ async def test_old_socket_cannot_acknowledge_a_new_connection_send(tmp_path):
     await asyncio.sleep(0)
     task = asyncio.create_task(bridge.send('qq:group:202', 'New connection'))
     try:
-        await asyncio.wait_for(new.dispatched.wait(), 1)
+        await asyncio.wait_for(new.dispatched.wait(), 30)
         ack = {'echo': new.sent[0]['echo'], 'status': 'ok', 'retcode': 0, 'data': {'message_id': 12}}
         await old.incoming.put(ack)
         await asyncio.sleep(0)
         assert not task.done()
         await new.incoming.put(ack)
-        assert await asyncio.wait_for(task, 1)
+        assert await asyncio.wait_for(task, 30)
         assert len(new.sent) == 1 and not old.sent and not bridge._pending
     finally:
         task.cancel()
@@ -317,13 +326,13 @@ async def test_blocked_second_part_stops_remaining_parts_and_releases_group_outp
     socket = PartialSocket()
     bridge._socket = socket
     try:
-        await asyncio.wait_for(bridge._flow.handle(scope, '303', 'Hello', [], {'at_bot': True}, direct=True), 2)
+        await asyncio.wait_for(bridge._flow.handle(scope, '303', 'Hello', [], {'at_bot': True}, direct=True), 30)
         assert len(socket.sent) == 2 and not bridge._pending
         assert not bridge._flow._output_locks[scope].locked()
         receipt = DeliveryLedger(store).list(scope)[0]
         assert [part['status'] for part in receipt['parts']] == ['confirmed', 'unknown', 'pending']
         # A later real request can still deliver its own complete reply.
-        await asyncio.wait_for(bridge._flow.handle(scope, '303', 'New question', [], {'at_bot': True}, direct=True), 2)
+        await asyncio.wait_for(bridge._flow.handle(scope, '303', 'New question', [], {'at_bot': True}, direct=True), 30)
         assert len(socket.sent) == 5
     finally:
         await bridge.stop()

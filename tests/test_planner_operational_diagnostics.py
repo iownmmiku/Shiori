@@ -144,7 +144,7 @@ async def test_background_cancel_does_not_inherit_expired_planner_deadline(tmp_p
         with model_request_trace(deadline=asyncio.get_running_loop().time() - 1) as trace:
             mark_model_stage('recall')
             task = asyncio.create_task(provider.complete([{'role':'user','content':'Fixture'}], purpose='chat'))
-            await asyncio.wait_for(entered.wait(), 2)
+            await asyncio.wait_for(entered.wait(), 30)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -290,7 +290,7 @@ async def test_cancelled_generation_logs_reason_and_releases_flow(tmp_path):
     flow=ConversationFlow(store,config,chat,emit,lambda *args:True)
     try:
         await flow.handle(scope,'303','Please answer',[],{'at_bot':True},direct=True,wait=False)
-        await asyncio.wait_for(chat.entered.wait(),2)
+        await asyncio.wait_for(chat.entered.wait(),30)
         await flow.close()
         timing=next(e['details'] for e in store.list_events(100) if e['kind']=='qq_reply_timing')
         assert timing['outcome']=='suppressed' and timing['reason']=='cancelled'

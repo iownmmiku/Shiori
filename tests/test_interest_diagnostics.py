@@ -81,7 +81,7 @@ async def test_cancelled_attempt_is_not_left_as_running_after_restart(env):
         await asyncio.Event().wait()
     service.read_fn = waiting
     task = asyncio.create_task(service.explore('music', manual=True))
-    await asyncio.wait_for(started.wait(), timeout=2)
+    await asyncio.wait_for(started.wait(), timeout=30)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

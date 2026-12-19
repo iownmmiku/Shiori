@@ -144,7 +144,7 @@ def test_direct_generation_job_saves_only_on_apply(tmp_path, monkeypatch):
         before=client.get('/api/personas').json()
         job=client.post('/api/persona/distill/start',json={'mode':'generate','description':'喜欢天文的伙伴','name':'星星'}).json()
         import time
-        for _ in range(100):
+        for _ in range(3000):
             result=client.get('/api/jobs/'+job['id']).json()
             if result['status'] in ('completed','failed'): break
             time.sleep(.01)

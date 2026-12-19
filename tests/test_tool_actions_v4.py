@@ -203,7 +203,7 @@ async def test_permission_change_during_preflight_blocks_actual_tools_call(envir
     run_id, _, _ = await propose(environment)
     client.block = True
     pending = asyncio.create_task(chat.tool_actions.approve(run_id))
-    await asyncio.wait_for(client.entered.wait(), 2)
+    await asyncio.wait_for(client.entered.wait(), 30)
     settings.config['mcp_servers'][0]['allowed_tools'] = []
     client.release.set()
     assert (await pending)['status'] == 'cancelled'
@@ -238,7 +238,7 @@ async def test_approval_cannot_race_or_retry_unknown_result(environment):
     client.block = True
     client.error = TimeoutError('external outcome unknown')
     pending = asyncio.create_task(chat.tool_actions.approve(run_id))
-    await asyncio.wait_for(client.entered.wait(), 2)
+    await asyncio.wait_for(client.entered.wait(), 30)
     with pytest.raises(ValueError):
         await chat.tool_actions.approve(run_id)
     client.release.set()

@@ -21,7 +21,7 @@ def recall(store, text='persistent-cobalt'):
 def ready(store):
     worker = store._memory_search_thread
     if worker is not None:
-        worker.join(20)
+        worker.join(120)
     assert store.memory_search_status()['initialized']
 
 
@@ -127,7 +127,7 @@ def pause_after_first_batch(store, monkeypatch):
     def wait(timeout=None):
         if not arrived.is_set():
             arrived.set()
-            assert release.wait(10)
+            assert release.wait(60)
         return original_wait(timeout)
     monkeypatch.setattr(store._memory_search_stop, 'wait', wait)
     return arrived, release
@@ -149,7 +149,7 @@ def test_first_large_recall_uses_current_sql_while_background_batches_build(tmp_
     monkeypatch.setattr(MemorySearchIndex, '_replace', replace)
     try:
         assert late['id'] in recall(store, 'late-rare-target')
-        assert arrived.wait(5)
+        assert arrived.wait(30)
         assert store.memory_search_status()['building']
         assert not store.memory_search_status()['initialized']
         # Writes and reads proceed while the initial index is still incomplete.
@@ -188,7 +188,7 @@ def test_restore_and_transaction_rollback_during_background_build(tmp_path, monk
     arrived, release = pause_after_first_batch(store, monkeypatch)
     try:
         recall(store)
-        assert arrived.wait(5)
+        assert arrived.wait(30)
         with pytest.raises(RuntimeError), store._lock, store._conn:
             store._conn.execute("UPDATE memories SET status='deleted',data=json_set(data,'$.status','deleted') WHERE id=?", (original['id'],))
             assert original['id'] not in recall(store, 'snapshot-rare-target')

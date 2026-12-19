@@ -271,7 +271,7 @@ def test_actual_fastapi_reverse_ws_chat_service_and_delivery_receipt(tmp_path):
             assert action['params']['user_id'] == 101
             assert '真实 ChatService' in action['params']['message'][0]['data']['text'], (calls, app.state.store.list_events(limit=10))
             ws.send_json({'status': 'ok', 'retcode': 0, 'echo': action['echo'], 'data': {'message_id': 777}})
-            for _ in range(100):
+            for _ in range(3000):
                 if (app.state.onebot.status().get('last_message_result') or {}).get('code') == 'sent':
                     break
                 time.sleep(.01)

@@ -212,13 +212,13 @@ async def test_cancelled_write_wait_does_not_report_unconfirmed_inserts_as_zero(
     original = e.chat.memory.ingest_candidates
     def queued(*args, **kwargs):
         loop.call_soon_threadsafe(entered.set)
-        assert release.wait(5)
+        assert release.wait(60)
         try: return original(*args, **kwargs)
         finally: finished.set()
     e.chat.memory.ingest_candidates = queued
     task = asyncio.create_task(e.chat._extract('web:default', 'owner'))
     try:
-        await asyncio.wait_for(entered.wait(), 4)
+        await asyncio.wait_for(entered.wait(), 30)
         task.cancel()
         with pytest.raises(asyncio.CancelledError): await task
         details = report(e)

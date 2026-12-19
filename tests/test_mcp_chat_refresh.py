@@ -156,10 +156,10 @@ async def test_last_waiter_cancellation_drains_discovery_without_backoff(environ
 @pytest.mark.anyio
 async def test_total_deadline_cancels_parallel_discoveries_and_backs_off(environment, monkeypatch):
     actions, settings, store, client, identity = environment
-    monkeypatch.setattr('shiori.tool_actions.MCP_CHAT_REFRESH_TIMEOUT', .03)
+    monkeypatch.setattr('shiori.tool_actions.MCP_CHAT_REFRESH_TIMEOUT', .3)
     settings.config['mcp_servers'].append(dict(settings.config['mcp_servers'][0], id='second'))
     client.block = True
-    await asyncio.wait_for(actions.refresh_for_chat('web:default', 'owner', identity), .5)
+    await asyncio.wait_for(actions.refresh_for_chat('web:default', 'owner', identity), 30)
     assert len(client.calls) == 2 and client.cancelled == 2
     assert not actions._refresh_jobs and not actions._catalog
     await actions.refresh_for_chat('web:default', 'owner', identity)

@@ -148,7 +148,7 @@ async def test_empty_todo_list_item_is_rejected_before_any_task_is_written(setup
 async def test_commands_alone_execute_in_order_without_a_model_or_recursive_lock(setup):
     store, _, model, chat = setup
     try:
-        result, _ = await asyncio.wait_for(collected(chat, store, ['我的待办', '添加待办：整理照片', '我的待办']), 2)
+        result, _ = await asyncio.wait_for(collected(chat, store, ['我的待办', '添加待办：整理照片', '我的待办']), 30)
         assert result['reply'].startswith('没有未完成的待办。')
         assert result['reply'].index('已添加待办') > result['reply'].index('没有未完成的待办')
         assert result['reply'].endswith('）') and len(store.list_tasks()) == 1
@@ -211,7 +211,7 @@ async def test_qq_debounce_reuses_the_same_original_command_boundary(setup):
         for text in ['记住：我喜欢咖啡', '今天聊什么']:
             await flow.handle('qq:private:303', '303', text, [], {}, direct=True, wait=False)
         while flow._jobs:
-            await asyncio.wait_for(asyncio.gather(*list(flow._jobs)), 3)
+            await asyncio.wait_for(asyncio.gather(*list(flow._jobs)), 30)
         assert len(model.calls) == 1 and sent
         memories = store.list_memories('qq:private:303')
         assert len(memories) == 1 and memories[0]['content'] == '我喜欢咖啡'

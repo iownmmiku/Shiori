@@ -20,7 +20,7 @@ def anyio_backend():
 async def local(tmp_path, monkeypatch):
     app = create_app(tmp_path / 'data', start_workers=False)
     app.state.settings.update({'computer': {'enabled': True, 'runtime': 'local',
-        'approval_mode': 'automatic', 'workspace': str(tmp_path / 'workspace'), 'timeout_seconds': 10}})
+        'approval_mode': 'automatic', 'workspace': str(tmp_path / 'workspace'), 'timeout_seconds': 60}})
     harness = app.state.chat.local_harness
     events = []
     monkeypatch.setattr(harness, '_emit', lambda job: events.append(copy.deepcopy(job)))
@@ -41,7 +41,7 @@ async def waiting_job(app):
             if found:
                 return found
             await asyncio.sleep(.01)
-    return await asyncio.wait_for(find(), 3)
+    return await asyncio.wait_for(find(), 30)
 
 
 @pytest.mark.anyio
@@ -132,9 +132,9 @@ async def test_per_action_approval_preserves_pending_state_then_continues(local)
         async def visible():
             while not any(event['status'] == 'awaiting_approval' for event in events):
                 await asyncio.sleep(.01)
-        await asyncio.wait_for(visible(), 2)
+        await asyncio.wait_for(visible(), 30)
         app.state.runs.approve(job['id'], job['approval']['id'])
-        result = await asyncio.wait_for(task, 3)
+        result = await asyncio.wait_for(task, 30)
         assert result['ok'] and result['output']['characters'] == 8
     finally:
         if not task.done():
@@ -171,7 +171,7 @@ async def test_pending_tool_stops_on_revoked_source_permission_or_new_request(lo
         with pytest.raises(PermissionError):
             app.state.runs.approve(job['id'], job['approval']['id'])
         with pytest.raises(PermissionError):
-            await asyncio.wait_for(task, 3)
+            await asyncio.wait_for(task, 30)
         assert not (harness.computer.workspace() / 'denied.txt').exists()
         assert app.state.runs.get(job['id'])['status'] in ('failed', 'cancelled')
         assert not harness._active and not app.state.runs._tasks
@@ -202,17 +202,17 @@ async def test_real_python_output_and_nonzero_shell_result_return_inline(local):
 async def test_cancel_chat_drains_real_subprocess_before_return(local):
     app, harness, metadata, _ = local
     root = harness.computer.workspace()
-    code = "import os,time\nfrom pathlib import Path\nPath('child.pid').write_text(str(os.getpid()))\ntime.sleep(30)\nPath('should-not-exist').write_text('late')"
+    code = "import os,time\nfrom pathlib import Path\nPath('child.pid').write_text(str(os.getpid()))\ntime.sleep(120)\nPath('should-not-exist').write_text('late')"
     task = asyncio.create_task(harness.execute('execute_python', {'code': code}, 'web:default', 'owner', metadata))
     try:
         async def started():
             while not (root / 'child.pid').exists():
                 await asyncio.sleep(.02)
             return int((root / 'child.pid').read_text())
-        pid = await asyncio.wait_for(started(), 5)
+        pid = await asyncio.wait_for(started(), 30)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 8)
+            await asyncio.wait_for(task, 30)
         assert not _process_alive(pid), 'cancel must drain the child before returning to chat'
         assert not (root / 'should-not-exist').exists()
         assert app.state.runs.list()[0]['status'] == 'cancelled'

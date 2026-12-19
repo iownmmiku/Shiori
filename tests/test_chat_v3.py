@@ -66,7 +66,7 @@ async def test_new_request_blocks_unstarted_tools_and_preserves_completed_action
                 'source_ids': [first['id']], 'request_generation': plan['generation']}
     pending = asyncio.create_task(chat.respond(scope_id, user_id, first['content'], metadata=metadata))
     try:
-        await asyncio.wait_for(provider.entered.wait(), 2)
+        await asyncio.wait_for(provider.entered.wait(), 30)
         assert len(store.list_tasks(scope_id=scope_id)) == (1 if block_at == 2 else 0)
         new = await chat.observe(scope_id, user_id, '不用回答了' if interrupt else '群屿，改问火锅菜单', metadata={'is_owner': True})
         decision = await chat.social.plan(scope, new, direct=not interrupt)

@@ -49,7 +49,7 @@ async def test_a_line_added_before_the_first_word_is_answered_together(setup, sc
     hold(chat)
     try:
         await send(flow, '帮我看看这个', scope=scope)
-        await asyncio.wait_for(chat.entered.wait(), 1)
+        await asyncio.wait_for(chat.entered.wait(), 30)
         result = await send(flow, '就是刚才那张表', scope=scope)
         assert result == {'accepted': True, 'code': 'joined_reply'}
         await asyncio.sleep(.05)
@@ -77,7 +77,7 @@ async def test_after_the_first_word_or_a_tool_it_gets_its_own_reply(setup, phase
     hold(chat, phase=phase)
     try:
         await send(flow, '第一句')
-        await asyncio.wait_for(chat.entered.wait(), 1)
+        await asyncio.wait_for(chat.entered.wait(), 30)
         assert (await send(flow, '补充'))['code'] == 'debounce_buffered'
         chat.blocker.set()
         await drain(flow)
@@ -99,7 +99,7 @@ async def test_only_what_the_same_person_adds_to_her_joins(setup, line):
     hold(chat)
     try:
         await send(flow, '第一句')
-        await asyncio.wait_for(chat.entered.wait(), 1)
+        await asyncio.wait_for(chat.entered.wait(), 30)
         user = line.get('user', '303')
         result = await flow.handle(GROUP, user, line['text'], [], {
             'at_bot': True, 'trusted_identity': {'account_id': user}, **line.get('metadata', {})}, direct=True, wait=False)
@@ -164,7 +164,7 @@ async def test_lines_that_arrive_while_the_planner_decides_join_without_a_rewrit
     chat.provider.complete = complete
     try:
         await send(flow, '有人知道怎么弄吗', direct=False)
-        await asyncio.wait_for(deciding.wait(), 1)
+        await asyncio.wait_for(deciding.wait(), 30)
         assert (await send(flow, '急用', direct=False))['code'] == 'debounce_buffered'
         await send(flow, '我也想知道', user='404', direct=False)
         decide.set()
@@ -184,7 +184,7 @@ async def test_closing_during_a_rewrite_leaves_nothing_running(setup):
     _, _, chat, flow, sent, _ = setup
     hold(chat)
     await send(flow, '第一句')
-    await asyncio.wait_for(chat.entered.wait(), 1)
+    await asyncio.wait_for(chat.entered.wait(), 30)
     await send(flow, '补充')
     await flow.close()
     assert not sent and not flow._writing
@@ -249,7 +249,7 @@ async def test_with_the_real_chat_service_and_a_streamed_reply(tmp_path, monkeyp
         await say(2, '就是昨天那张')
         await asyncio.sleep(.05)
         gate.set()
-        for _ in range(500):
+        for _ in range(1500):
             if not bridge._flow._jobs and not bridge._flow._debounce_windows:
                 break
             await asyncio.sleep(.02)

@@ -47,8 +47,8 @@ def test_scheduled_reads_finish_while_chat_holds_store_lock(tmp_path):
             store.create_memory(dict(scope_id=scope, user_id='owner', property='birthday', kind='fact',
                                      content='一月', status='active'))
         with ThreadPoolExecutor(max_workers=1) as worker, store._lock:
-            assert worker.submit(_candidates, store).result(timeout=3) == ['web:default']
-            result = worker.submit(review, store, 'web:default').result(timeout=3)
+            assert worker.submit(_candidates, store).result(timeout=30) == ['web:default']
+            result = worker.submit(review, store, 'web:default').result(timeout=30)
             assert result['count'] == 0
     finally:
         store.close()

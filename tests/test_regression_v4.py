@@ -75,7 +75,7 @@ async def test_tool_cannot_start_after_authority_or_source_changes(tmp_path, mon
                 'request_generation': plan['generation']}
     pending = asyncio.create_task(chat.respond(scope_id, '101', first['content'], metadata=metadata))
     try:
-        await asyncio.wait_for(provider.entered.wait(), 2)
+        await asyncio.wait_for(provider.entered.wait(), 30)
         if change == 'pause': settings.config['paused'] = True
         elif change == 'disable_scope': store.upsert_scope({'id': scope_id, 'enabled': False})
         elif change == 'tools_off': store.upsert_scope({'id': scope_id, 'allow_tools': False})
@@ -139,7 +139,7 @@ async def test_builtin_tool_schema_rejects_wrong_types_and_unknown_fields(tmp_pa
     monkeypatch.setattr(chat, '_direct', AsyncMock(return_value=None))
     pending = asyncio.create_task(chat.respond('web:default', 'owner', '请创建待办整理书桌，并分析如何完成'))
     try:
-        await asyncio.wait_for(provider.entered.wait(), 2)
+        await asyncio.wait_for(provider.entered.wait(), 30)
         provider.release.set()
         result = await pending
         assert not store.list_tasks(), 'invalid schema was coerced into a task mutation'

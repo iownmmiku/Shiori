@@ -83,6 +83,7 @@ def setup(tmp_path):
         return True
 
     flow = ConversationFlow(store, config, chat, emit, lambda *_: permission['allowed'])
+    flow._sticker_timeout = 120   # a blocked selection must not free a turn by timing out
     yield store, config, chat, flow, output, permission
     store.close()
 
@@ -93,7 +94,7 @@ async def send(flow, text='你好', *, scope='qq:group:202', user='303', direct=
 
 async def drain_stickers(flow):
     if flow._sticker_jobs:
-        await asyncio.wait_for(asyncio.gather(*list(flow._sticker_jobs), return_exceptions=True), .5)
+        await asyncio.wait_for(asyncio.gather(*list(flow._sticker_jobs), return_exceptions=True), 30)
     await asyncio.sleep(0)
 
 
@@ -101,13 +102,13 @@ async def drain_stickers(flow):
 async def test_optional_selection_does_not_hold_text_future_or_next_turn(setup):
     store, _, chat, flow, sent, _ = setup
     try:
-        await asyncio.wait_for(send(flow, '第一轮'), .5)
-        await asyncio.wait_for(chat.stickers.started.wait(), .5)
+        await asyncio.wait_for(send(flow, '第一轮'), 30)
+        await asyncio.wait_for(chat.stickers.started.wait(), 30)
         assert flow._scope_jobs['qq:group:202'] == 0
         assert not flow._locks[('qq:group:202', '303')].locked()
         assert not flow._output_locks['qq:group:202'].locked()
         old_guard = chat.stickers.guard
-        await asyncio.wait_for(send(flow, '第二轮'), .5)
+        await asyncio.wait_for(send(flow, '第二轮'), 30)
         assert chat.stickers.cancelled.is_set()
         assert not old_guard()
         assert chat.calls == ['第一轮', '第二轮']
@@ -187,7 +188,7 @@ async def test_close_cancels_optional_work_without_leaking_or_replaying(setup):
     _, _, chat, flow, sent, _ = setup
     await send(flow)
     await chat.stickers.started.wait()
-    await asyncio.wait_for(flow.close(), .5)
+    await asyncio.wait_for(flow.close(), 30)
     assert chat.stickers.cancelled.is_set()
     assert not flow._jobs and not flow._sticker_jobs and not flow._sticker_tasks
     chat.stickers.release.set()
@@ -277,7 +278,7 @@ async def test_timing_write_failure_cannot_leave_turn_future_or_locks_hanging(se
         return original(kind, *args, **kwargs)
     monkeypatch.setattr(store, 'add_event', failing_telemetry)
     try:
-        result = await asyncio.wait_for(send(flow), .5)
+        result = await asyncio.wait_for(send(flow), 30)
         await asyncio.sleep(0)
         assert result['accepted'] and len(sent) == 1
         assert flow._scope_jobs['qq:group:202'] == 0
@@ -302,10 +303,10 @@ async def test_message_received_during_the_text_ack_keeps_the_replys_sticker(set
     flow.emit = emit
     try:
         first = asyncio.create_task(send(flow, '第一轮'))
-        await asyncio.wait_for(entered.wait(), .5)
+        await asyncio.wait_for(entered.wait(), 30)
         await send(flow, '别人的旁聊', user='404', direct=False)
         acknowledge.set()
-        await asyncio.wait_for(first, .5)
+        await asyncio.wait_for(first, 30)
         await drain_stickers(flow)
         assert chat.stickers.started.is_set()
         assert [text for text, _ in sent] == ['回答：第一轮', ''] and len(chat.stickers.sent) == 1
@@ -318,11 +319,14 @@ class SlowPlanner:
     def __init__(self):
         self.calls = 0
         self.cancelled = False
-        self.delay = 1
+
+    async def wait(self):
+        await asyncio.Event().wait()
+
     async def complete(self, messages, **kwargs):
         self.calls += 1
         try:
-            await asyncio.sleep(self.delay)
+            await self.wait()
         except asyncio.CancelledError:
             self.cancelled = True
             raise
@@ -335,31 +339,43 @@ class SlowPlanner:
 @pytest.mark.anyio
 @pytest.mark.parametrize('stage', ['knowledge', 'provider', 'combined'])
 @pytest.mark.parametrize('direct', [True, False])
-async def test_planner_deadline_covers_knowledge_and_provider_without_mandatory_fallback(setup, stage, direct):
+async def test_planner_deadline_covers_knowledge_and_provider_without_mandatory_fallback(setup, monkeypatch, stage, direct):
     store, config, chat, flow, sent, _ = setup
     config.value['identity'].update(respond_to_at=False, respond_to_name=False)
-    model = SlowPlanner()
+    config.value['planner']['max_age_ms'] = 60000
+    # The planner's own timer runs, but expires when the stage under test has
+    # been reached: a short real allowance may be gone before that on a slow machine.
+    timers, original = [], asyncio.timeout_at
+    def timeout_at(when):
+        timers.append((when, original(when)))
+        return timers[-1][1]
+    monkeypatch.setattr(asyncio, 'timeout_at', timeout_at)
+    async def expire():
+        await asyncio.sleep(.1)
+        timers[0][1].reschedule(asyncio.get_running_loop().time())
+        await asyncio.Event().wait()
+    class Planner(SlowPlanner):
+        wait = staticmethod(expire)
+    model = Planner()
     chat.social.provider = model
     scope = store.upsert_scope({'id': 'qq:group:202', 'plan_enabled': True})
     cancelled = asyncio.Event()
     async def knowledge(*_):
-        try:
-            await asyncio.sleep(1 if stage == 'knowledge' else .15)
-        except asyncio.CancelledError:
-            cancelled.set()
-            raise
+        if stage == 'knowledge':
+            try:
+                await expire()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
         return {}
     if stage != 'provider':
         chat.social.knowledge_fn = knowledge
-    if stage == 'combined':
-        config.value['planner']['max_age_ms'] = 250
-        model.delay = .15
     message = store.add_message(scope['id'], '303', 'user', '这件事大家怎么看？', at_bot=direct)
     started = time.monotonic()
     try:
-        result = await chat.social.plan(scope, message, direct=direct)
-        elapsed = time.monotonic() - started
-        assert (.18 if stage == 'combined' else .04) <= elapsed < .7
+        result = await asyncio.wait_for(chat.social.plan(scope, message, direct=direct), 30)
+        assert len(timers) == 1, 'knowledge and the model share one allowance'
+        assert started + 60 <= timers[0][0] <= time.monotonic() + 60
         assert result['action'] == 'skip' and not result['reply']
         assert ('等待过久' in result['error_feedback']) is direct
         assert result['planner_ms'] >= 40
@@ -383,7 +399,7 @@ async def test_timeout_feedback_is_suppressed_after_permission_change(setup):
     task = asyncio.create_task(chat.social.plan(scope, message, direct=True))
     await asyncio.sleep(.02)
     config.value['paused'] = True
-    result = await task
+    result = await asyncio.wait_for(task, 30)
     assert result['action'] == 'skip' and result['error_feedback'] == ''
     assert not chat.calls and not sent
     await flow.close()

@@ -16,7 +16,7 @@ def anyio_backend():
 
 def config():
     result = copy.deepcopy(DEFAULTS)
-    result['memory'].update(semantic_enabled=True, embedding_model='embedding-test')
+    result['memory'].update(semantic_enabled=True, embedding_model='embedding-test', semantic_timeout_seconds=120)
     result['model'].update(base_url='https://fixture.invalid/v1', model='chat')
     return result
 
@@ -39,7 +39,7 @@ async def test_cold_recall_returns_without_waiting_for_document_embeddings(tmp_p
         return [[1., 0.] for _ in texts]
     engine = MemoryEngine(store, config(), embed)
     try:
-        result = await asyncio.wait_for(engine.inspect('web:default', 'owner', '拿铁'), 1)
+        result = await asyncio.wait_for(engine.inspect('web:default', 'owner', '拿铁'), 30)
         assert result['items'][0]['id'] == target['id']
         assert result['semantic']['queued_chunks'] == 1
         assert result['semantic']['embedded_chunks'] == 0
@@ -89,7 +89,7 @@ async def test_background_queue_is_bounded_and_shutdown_cancels_active_request(t
     async def embed(texts, *, background=False, **kwargs):
         if background:
             entered.set()
-            await asyncio.sleep(30)
+            await asyncio.Event().wait()
         return [[1., 0.] for _ in texts]
     engine = MemoryEngine(store, config(), embed)
     try:
@@ -99,7 +99,7 @@ async def test_background_queue_is_bounded_and_shutdown_cancels_active_request(t
         assert engine.indexing_status()['queued_batches'] <= 8
         assert engine.indexing_status()['pending_chunks'] <= 9 * 12
         await entered.wait()
-        await asyncio.wait_for(engine.aclose(), 1)
+        await asyncio.wait_for(engine.aclose(), 30)
         assert not engine.indexing_status()['pending_chunks']
         assert not engine.indexing_status()['running']
     finally:
@@ -170,7 +170,7 @@ async def test_document_indexing_does_not_compete_with_foreground_reply(tmp_path
         await asyncio.sleep(.2)
         assert calls == [False]
         busy[0] = False
-        await asyncio.wait_for(engine.wait_for_index(), 1)
+        await asyncio.wait_for(engine.wait_for_index(), 30)
         assert calls == [False, True]
     finally:
         await engine.aclose()

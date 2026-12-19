@@ -142,8 +142,8 @@ async def test_unrelated_providers_progress_concurrently(setup):
 
     transport(handler)
     first = asyncio.create_task(provider.complete([{'role': 'user', 'content': 'hi'}]))
-    await asyncio.wait_for(entered.wait(), 2)
-    second = await asyncio.wait_for(provider.complete([{'role': 'user', 'content': 'hi'}], purpose='summary'), 2)
+    await asyncio.wait_for(entered.wait(), 30)
+    second = await asyncio.wait_for(provider.complete([{'role': 'user', 'content': 'hi'}], purpose='summary'), 30)
     assert not first.done() and second['usage']['provider_id'] == 'b'
     assert provider.status()['providers'][1]['busy']
     release.set()
@@ -164,7 +164,7 @@ async def test_same_provider_waiter_guard_prevents_stale_send(setup):
 
     transport(handler)
     first = asyncio.create_task(provider.complete([{'role': 'user', 'content': 'hi'}]))
-    await asyncio.wait_for(entered.wait(), 2)
+    await asyncio.wait_for(entered.wait(), 30)
     second = asyncio.create_task(provider.complete([{'role': 'user', 'content': 'stale'}], before_send=lambda: allowed[0]))
     await asyncio.sleep(0)
     assert len(seen) == 1
@@ -192,7 +192,7 @@ async def test_concurrent_global_reservations_cannot_double_spend_token_budget(s
     transport(handler)
     messages = [{'role': 'user', 'content': 'hi'}]
     first = asyncio.create_task(provider.complete(messages, max_tokens=90))
-    await asyncio.wait_for(entered.wait(), 2)
+    await asyncio.wait_for(entered.wait(), 30)
     reserved = provider.status()['reserved']['tokens']
     assert reserved == estimate_tokens(messages) + 90
     with pytest.raises(ProviderError, match='预算'):
@@ -222,7 +222,7 @@ async def test_concurrent_fee_reservations_include_input_when_output_is_free(set
     transport(handler)
     messages = [{'role': 'user', 'content': 'x' * 12}]
     first = asyncio.create_task(provider.complete(messages, max_tokens=16))
-    await asyncio.wait_for(entered.wait(), 2)
+    await asyncio.wait_for(entered.wait(), 30)
     assert provider.status()['reserved']['cost'] == pytest.approx(1)
     with pytest.raises(ProviderError, match='费用预算'):
         await provider.complete(messages, purpose='summary', max_tokens=16)
@@ -249,10 +249,10 @@ async def test_scope_reservations_apply_across_routes_but_not_other_scopes(setup
     transport(handler)
     messages = [{'role': 'user', 'content': 'hi'}]
     first = asyncio.create_task(provider.complete(messages, max_tokens=90))
-    await asyncio.wait_for(entered.wait(), 2)
+    await asyncio.wait_for(entered.wait(), 30)
     with pytest.raises(ProviderError, match='会话'):
         await provider.complete(messages, purpose='summary', max_tokens=90)
-    await asyncio.wait_for(provider.complete(messages, purpose='summary', scope_id='web:other', max_tokens=90), 2)
+    await asyncio.wait_for(provider.complete(messages, purpose='summary', scope_id='web:other', max_tokens=90), 30)
     release.set()
     await first
     assert seen == ['a.example', 'b.example']
@@ -277,12 +277,12 @@ async def test_embedding_and_chat_share_one_atomic_budget(setup, first_kind):
     messages = [{'role': 'user', 'content': 'hi'}]
     if first_kind == 'chat':
         first = asyncio.create_task(provider.complete(messages, max_tokens=90))
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), 30)
         with pytest.raises(ProviderError, match='预算'):
             await provider.embed(['x' * 20])
     else:
         first = asyncio.create_task(provider.embed(['x' * 180]))
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), 30)
         with pytest.raises(ProviderError, match='预算'):
             await provider.complete(messages, max_tokens=90)
     assert len(seen) == 1
@@ -329,7 +329,7 @@ async def test_unknown_dispatch_keeps_explicit_usage_estimate_and_does_not_fallb
     transport(handler)
     if failure == 'cancel':
         task = asyncio.create_task(provider.complete([{'role': 'user', 'content': 'hi'}], max_tokens=90))
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), 30)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -358,7 +358,7 @@ async def test_removed_model_configuration_cancels_waiter_before_send(setup):
     transport(handler)
     messages = [{'role': 'user', 'content': 'hi'}]
     first = asyncio.create_task(provider.complete(messages))
-    await asyncio.wait_for(entered.wait(), 2)
+    await asyncio.wait_for(entered.wait(), 30)
     second = asyncio.create_task(provider.complete(messages))
     await asyncio.sleep(0)
     cfg['providers'][0]['api_key'] = 'changed-authorization'

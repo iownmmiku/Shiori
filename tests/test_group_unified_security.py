@@ -104,7 +104,7 @@ async def send(runtime, user_id, text):
 
 async def drain(flow):
     while flow._jobs:
-        await asyncio.wait_for(asyncio.gather(*list(flow._jobs)), 4)
+        await asyncio.wait_for(asyncio.gather(*list(flow._jobs)), 30)
 
 
 async def close(runtime):
@@ -268,7 +268,7 @@ async def test_member_stop_does_not_cancel_others_already_generating_group_answe
     try:
         await send(runtime, '404', '请回答我的仍然有效的问题')
         await send(runtime, '101', '请也回答我的普通问题')
-        await asyncio.wait_for(model.entered.wait(), 3)
+        await asyncio.wait_for(model.entered.wait(), 30)
         await send(runtime, '101', '停止回复')
         model.release.set()
         await drain(flow)
@@ -287,7 +287,7 @@ async def test_deleted_group_sources_suppress_reply_after_generation_started(run
     try:
         await send(runtime, '404', '第一个人的原始问题')
         await send(runtime, '101', '第二个人的原始问题')
-        await asyncio.wait_for(model.entered.wait(), 3)
+        await asyncio.wait_for(model.entered.wait(), 30)
         store.clear_messages(SCOPE)
         model.release.set()
         await drain(flow)

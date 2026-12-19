@@ -489,7 +489,7 @@ def test_outer_cancel_does_not_dispatch_backup(setup_provider):
     provider, store, seen = route_stream(setup_provider, stream)
     async def scenario():
         task = asyncio.create_task(provider.complete([{'role': 'user', 'content': 'hi'}]))
-        await asyncio.wait_for(entered.wait(), 5)
+        await asyncio.wait_for(entered.wait(), 30)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task

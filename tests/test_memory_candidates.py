@@ -34,7 +34,7 @@ def test_old_rare_memory_survives_thousands_of_newer_records_and_hot_reads_are_b
     assert 'ancient-target' in store.memory_candidate_ids('web:default', 'owner', '青铜鸢尾', limit=32)
     worker = store._memory_search_thread
     if worker is not None:
-        worker.join(20)
+        worker.join(120)
     assert store.memory_search_status()['initialized']
     calls = []
     store._conn.set_trace_callback(calls.append)

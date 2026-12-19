@@ -110,7 +110,7 @@ def test_cancelled_cleanup_keeps_lock_until_worker_finishes(tmp_path, monkeypatc
         assert received_manager is mgr and received_items == items
         entered.set()
         try:
-            assert release.wait(10)
+            assert release.wait(60)
             held['cleaning_at_finish'] = mgr._cleaning
             if worker_fails:
                 raise OSError('fixture: cleanup failed')

@@ -11,7 +11,7 @@ import shiori.memory as memory
 def engine_with(tmp_path, count, *, cache_mb=1):
     store, cfg = Store(tmp_path), deepcopy(DEFAULTS)
     cfg['model'].update(base_url='https://fixture.invalid/v1', model='chat')
-    cfg['memory'].update(semantic_enabled=True, embedding_model='fixture', vector_cache_mb=cache_mb)
+    cfg['memory'].update(semantic_enabled=True, embedding_model='fixture', semantic_timeout_seconds=120, vector_cache_mb=cache_mb)
     template = store.create_memory({'scope_id': 'web:default', 'user_id': 'owner', 'content': '模板', 'status': 'active'})
     columns = ('id', 'scope_id', 'user_id', 'kind', 'status', 'visibility', 'valid_from',
                'valid_to', 'version', 'created_at', 'updated_at')

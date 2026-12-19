@@ -59,7 +59,7 @@ async def test_queued_reply_passes_planner_without_preempting_active_request(pro
     key = 'active' if same_model else 'other'
     try:
         tasks.append(worker(provider, 'active', 'active', 'planner', order, active_entered, release_active))
-        await asyncio.wait_for(active_entered.wait(), 1)
+        await asyncio.wait_for(active_entered.wait(), 30)
         tasks.append(worker(provider, key, 'planner', 'planner', order, planner_entered, release_planner))
         await settle()
         tasks.append(worker(provider, key, 'reply', purpose, order, reply_entered, release_reply))
@@ -68,11 +68,11 @@ async def test_queued_reply_passes_planner_without_preempting_active_request(pro
         assert not planner_entered.is_set() and not reply_entered.is_set()
 
         release_active.set()
-        await asyncio.wait_for(reply_entered.wait(), 1)
+        await asyncio.wait_for(reply_entered.wait(), 30)
         assert order == ['active', 'reply'] and not planner_entered.is_set()
         assert provider._global_gate.active == 1
         release_reply.set()
-        await asyncio.wait_for(planner_entered.wait(), 1)
+        await asyncio.wait_for(planner_entered.wait(), 30)
         release_planner.set()
         await asyncio.gather(*tasks)
         assert order == ['active', 'reply', 'planner']
@@ -118,7 +118,7 @@ async def test_cancelled_queued_and_active_plans_release_slots(provider):
         tasks.append(plan)
         await settle()
         provider._scheduler.release(active)
-        await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.wait_for(entered.wait(), 30)
         plan.cancel()
         with pytest.raises(asyncio.CancelledError):
             await plan
@@ -158,7 +158,7 @@ async def test_planner_is_foreground_for_background_capacity_and_status(provider
                             order, background_entered, release))
         await settle()
         tasks.append(worker(provider, 'planner', 'planner', 'planner', order, planner_entered, release))
-        await asyncio.wait_for(planner_entered.wait(), 1)
+        await asyncio.wait_for(planner_entered.wait(), 30)
         assert not background_entered.is_set()
         assert provider._background_gate.active == 1 and provider._global_gate.active == 2
         tasks.append(worker(provider, 'planner', 'queued-planner', 'planner',

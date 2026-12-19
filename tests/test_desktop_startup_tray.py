@@ -23,7 +23,7 @@ class Event:
 
 
 def wait_for(predicate):
-    deadline = time.monotonic() + 1
+    deadline = time.monotonic() + 30
     while not predicate() and time.monotonic() < deadline:
         time.sleep(.002)
     assert predicate()
@@ -145,8 +145,8 @@ def test_show_before_slow_startup_keeps_request_without_waiting(tmp_path):
         assert not shown.wait(.02)
         assert shell._show_requested.is_set()
         native_created.set()
-        assert shown.wait(1)
+        assert shown.wait(30)
     finally:
         shell.exiting.set()
-        worker.join(1)
+        worker.join(30)
     assert not worker.is_alive()

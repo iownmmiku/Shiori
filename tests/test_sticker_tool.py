@@ -113,7 +113,7 @@ async def over_qq(store, config, chat, text, scope=PRIVATE):
     try:
         await asyncio.wait_for(bridge._flow.handle(scope, '303', text, [], {'at_bot': True}, direct=True), 10)
         if bridge._flow._sticker_jobs:
-            await asyncio.wait_for(asyncio.gather(*list(bridge._flow._sticker_jobs)), 5)
+            await asyncio.wait_for(asyncio.gather(*list(bridge._flow._sticker_jobs)), 30)
     finally:
         await bridge.stop()
     return [action['params']['message'][0] for action in sent]

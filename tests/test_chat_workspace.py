@@ -310,7 +310,7 @@ def test_cancelled_workspace_write_is_drained_before_backup_restore(tmp_path, mo
         def held_create(payload):
             entered.set()
             try:
-                assert release.wait(10)
+                assert release.wait(60)
                 return original_create(payload)
             finally:
                 finished.set()

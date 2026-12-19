@@ -59,11 +59,11 @@ async def test_new_ordinary_request_does_not_cut_off_reply_already_being_sent(tm
     bridge.send = send
     task = asyncio.create_task(bridge._flow.handle(scope, '303', '佐藤栞，原问题请详细回答', [], {'at_bot': True}, direct=True))
     try:
-        await asyncio.wait_for(first_dispatched.wait(), 5)
+        await asyncio.wait_for(first_dispatched.wait(), 30)
         await bridge._flow.handle(scope, '303', followup, [], {'at_bot': followup != '停止回复'}, direct=True, wait=False)
         acknowledge.set()
-        await asyncio.wait_for(task, 5)
-        await asyncio.wait_for(asyncio.gather(*list(bridge._flow._jobs)), 5)
+        await asyncio.wait_for(task, 30)
+        await asyncio.wait_for(asyncio.gather(*list(bridge._flow._jobs)), 30)
         old = [part for part in sent if part.startswith('旧')]
         assert old == ['旧第一句。', '旧第二句。', '旧第三句。'][:expected_old]
         if followup != '停止回复':
@@ -96,15 +96,15 @@ async def test_busy_followup_does_not_cancel_an_answer_already_on_the_wire(tmp_p
     bridge.send = send
     first = asyncio.create_task(bridge._flow.handle(scope, '303', '佐藤栞，原问题请回答', [], {'at_bot': True}, direct=True))
     try:
-        await asyncio.wait_for(dispatched.wait(), 5)
+        await asyncio.wait_for(dispatched.wait(), 30)
         second = asyncio.create_task(bridge._flow.handle(scope, '303', '佐藤栞，另一个问题', [], {'at_bot': True}, direct=True, wait=False))
-        for _ in range(100):
+        for _ in range(30000):
             if chat.social._generations[(scope, '303')] == 2:
                 break
             await asyncio.sleep(.001)
         assert chat.social._generations[(scope, '303')] == 2
         acknowledge.set()
-        _, result = await asyncio.wait_for(asyncio.gather(first, second), 5)
+        _, result = await asyncio.wait_for(asyncio.gather(first, second), 30)
         assert result['code'] == 'ingress_busy'
         assert sent[:3] == ['旧第一句。', '旧第二句。', '旧第三句。']
         assert '消息较多' in sent[3]

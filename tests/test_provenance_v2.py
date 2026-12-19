@@ -78,7 +78,7 @@ async def test_correction_of_transitive_fact_invalidates_inflight_derived_reply(
 
     provider.handler = model
     pending = asyncio.create_task(chat.respond('web:default', 'owner', '请根据情景回答'))
-    await asyncio.wait_for(entered.wait(), 2)
+    await asyncio.wait_for(entered.wait(), 30)
     store.update_memory(fact['id'], {'content': '新地址杭州'})
     release.set()
     try:
@@ -171,7 +171,7 @@ async def test_extraction_discards_pending_candidates_when_authority_changes(run
 
     provider.handler = model
     pending = asyncio.create_task(chat._extract(scope_id, user_id))
-    await asyncio.wait_for(entered.wait(), 2)
+    await asyncio.wait_for(entered.wait(), 30)
     if revocation == 'scope_disabled':
         store.upsert_scope({'id': scope_id, 'enabled': False})
     else:

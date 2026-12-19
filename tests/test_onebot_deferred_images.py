@@ -86,9 +86,9 @@ async def test_file_image_is_stored_in_order_and_merged_before_lookup(runtime):
         assert messages[0]['metadata']['images'] == ['onebot-image:999:fixture-image.png']
         assert not requests
         collection.set()
-        await asyncio.wait_for(lookup.wait(), 3)
+        await asyncio.wait_for(lookup.wait(), 30)
         image_ready.set()
-        await asyncio.wait_for(asyncio.gather(*list(bridge._flow._jobs)), 3)
+        await asyncio.wait_for(asyncio.gather(*list(bridge._flow._jobs)), 30)
         assert len(calls) == 1 and len(requests) == 1
         request = json.dumps(calls[0], ensure_ascii=False)
         assert '先看这张图' in request and '再一起解释一下' in request
@@ -115,7 +115,7 @@ async def test_image_batch_timeout_covers_every_write_and_receipt(runtime, monke
     try:
         with pytest.raises(ValueError, match='超时'):
             await asyncio.wait_for(bridge.resolve_images(SCOPE,
-                ['onebot-image:999:first-image.png', 'onebot-image:999:second-image.png']), 1)
+                ['onebot-image:999:first-image.png', 'onebot-image:999:second-image.png']), 30)
         assert len(started) == 2 and not bridge._pending
     finally:
         await close(runtime)
@@ -188,7 +188,7 @@ async def test_sticker_collection_resolves_opaque_reference_and_keeps_source(run
     bridge._socket = Socket()
     try:
         source = await chat.observe(SCOPE, '101', '图片', images=['onebot-image:999:fixture-image.png'])
-        await asyncio.wait_for(asyncio.gather(*list(chat.stickers._jobs)), 3)
+        await asyncio.wait_for(asyncio.gather(*list(chat.stickers._jobs)), 30)
         assert len(recognized) == 1 and 'onebot-image:' not in json.dumps(recognized)
         items = chat.stickers.page()['items']
         assert len(items) == 1 and items[0]['meaning'] == '开心地表示赞同'

@@ -29,7 +29,7 @@ def anyio_backend():
 def automatic(tmp_path):
     settings = Settings(tmp_path)
     settings.update({'computer': {'enabled': True, 'runtime': 'local', 'workspace': str(tmp_path / 'workspace'),
-                                  'max_steps': 5, 'timeout_seconds': 5},
+                                  'max_steps': 5, 'timeout_seconds': 60},
                      'access': {'administrators': [{'platform': 'onebot', 'account_id': '101', 'instance_id': '9000'}]}})
     store = Store(tmp_path)
     runs = RunManager(tmp_path)
@@ -48,7 +48,7 @@ def call(name, arguments):
                            'function': {'name': name, 'arguments': json.dumps(arguments)}}]}
 
 
-async def wait_for(predicate, seconds=5):
+async def wait_for(predicate, seconds=30):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         value = predicate()
@@ -177,7 +177,7 @@ async def test_guard_changes_after_auto_authorization_prevent_the_write(automati
 async def test_stop_terminates_a_running_automatic_python_child(automatic):
     item = automatic
     async def complete(messages, **kwargs):
-        return call('execute_python', {'code': "from pathlib import Path\nimport time\nPath('child-started.txt').write_text('started')\ntime.sleep(4)\nPath('must-not-finish.txt').write_text('late effect')"})
+        return call('execute_python', {'code': "from pathlib import Path\nimport time\nPath('child-started.txt').write_text('started')\ntime.sleep(20)\nPath('must-not-finish.txt').write_text('late effect')"})
     item.provider.complete = complete
     try:
         job = submit(item, '请在本机运行临时 Python 脚本')

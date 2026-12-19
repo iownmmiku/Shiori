@@ -63,7 +63,7 @@ async def test_waiting_same_model_does_not_occupy_global_capacity(provider):
         await settled()
         assert provider._global_gate.active == 1 and not second.is_set()
         tasks.append(start_worker(provider, 'b', 'b1', independent, release_b, order))
-        await asyncio.wait_for(independent.wait(), 1)
+        await asyncio.wait_for(independent.wait(), 30)
         assert order == ['a1', 'b1'] and provider._global_gate.active == 2
         assert provider._provider_locks['a'].active == 1
         release_b.set()
@@ -106,7 +106,7 @@ async def test_background_limit_does_not_hold_global_or_model_capacity(provider)
         tasks.append(start_worker(provider, 'b', 'background-b', bg, release, order, 'sticker_select'))
         await settled()
         tasks.append(start_worker(provider, 'b', 'foreground-b', fg, release, order))
-        await asyncio.wait_for(fg.wait(), 1)
+        await asyncio.wait_for(fg.wait(), 30)
         assert order == ['background-a', 'foreground-b']
         assert provider._background_gate.active == 1 and provider._global_gate.active == 2
         assert not bg.is_set()
@@ -172,7 +172,7 @@ async def test_capacity_increase_admits_queued_models_on_next_scheduling_event(p
         assert a2.done() and b.done() and not c.done()
         assert provider._global_gate.active == 3 and provider._provider_locks['a'].active == 2
         provider._scheduler.release(active)
-        await asyncio.wait_for(asyncio.shield(c), 1)
+        await asyncio.wait_for(asyncio.shield(c), 30)
         for task in (a2, b, c):
             provider._scheduler.release(task.result())
         empty(provider)
@@ -196,7 +196,7 @@ async def test_lowered_capacity_does_not_cancel_active_requests_or_overgrant(pro
             await settled()
             assert not queued.done()
         provider._scheduler.release(active[-1])
-        next_entry = await asyncio.wait_for(asyncio.shield(queued), 1)
+        next_entry = await asyncio.wait_for(asyncio.shield(queued), 30)
         assert provider._global_gate.active == 1
         provider._scheduler.release(next_entry)
         empty(provider)

@@ -21,7 +21,7 @@ def anyio_backend():
 def engine_for(tmp_path, embed, **options):
     cfg = deepcopy(DEFAULTS)
     cfg['model'].update(base_url='https://fixture.invalid/v1', model='chat')
-    cfg['memory'].update(semantic_enabled=True, embedding_model='fixture', background_indexing=True,
+    cfg['memory'].update(semantic_enabled=True, embedding_model='fixture', background_indexing=True, semantic_timeout_seconds=120,
                          query_cache_ttl_seconds=30, query_cache_entries=64, vector_cache_mb=1, **options)
     store = Store(tmp_path)
     store.create_memory({'scope_id': 'web:default', 'user_id': 'owner', 'content': '咖啡饮料偏好', 'status': 'active'})

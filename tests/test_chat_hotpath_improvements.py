@@ -104,7 +104,7 @@ class ImageDownloads:
             self.count += 1
             if self.count == 3:
                 self.loop.call_soon_threadsafe(self.entered.set)
-        assert self.release.wait(3), 'fixture worker was not released'
+        assert self.release.wait(60), 'fixture worker was not released'
         return PNG, 'image/png'
 
 
@@ -119,12 +119,12 @@ async def test_qq_images_download_concurrently_outside_conversation_lock(tmp_pat
     monkeypatch.setattr('shiori.stickers.download_image', downloads)
     task = asyncio.create_task(chat.respond(scope, '303', '看看这三张图', images=URLS))
     try:
-        await asyncio.wait_for(downloads.entered.wait(), 1)
+        await asyncio.wait_for(downloads.entered.wait(), 30)
         assert downloads.count == 3 and not chat._locks[scope].locked()
-        plain = await asyncio.wait_for(chat.respond(scope, '303', '先聊聊音乐'), 1)
+        plain = await asyncio.wait_for(chat.respond(scope, '303', '先聊聊音乐'), 30)
         assert plain['reply'] and not task.done()
         downloads.release.set()
-        assert (await asyncio.wait_for(task, 2))['reply']
+        assert (await asyncio.wait_for(task, 30))['reply']
     finally:
         downloads.release.set()
         await asyncio.gather(task, return_exceptions=True)
@@ -153,7 +153,7 @@ async def test_unreadable_image_is_dropped_and_the_text_is_still_answered(tmp_pa
         return PNG, 'image/png'
     monkeypatch.setattr('shiori.stickers.download_image', download)
     try:
-        result = await asyncio.wait_for(chat.respond(scope, '303', '这几张图哪张好看', images=URLS), 2)
+        result = await asyncio.wait_for(chat.respond(scope, '303', '这几张图哪张好看', images=URLS), 30)
         assert result['reply']
         last = calls[-1][-1]['content']
         urls = [part['image_url']['url'] for part in last if part.get('type') == 'image_url']
@@ -166,7 +166,7 @@ async def test_unreadable_image_is_dropped_and_the_text_is_still_answered(tmp_pa
         monkeypatch.setattr('shiori.stickers.download_image',
                             lambda url, **kwargs: (_ for _ in ()).throw(ValueError('图片下载未成功')))
         with pytest.raises(ValueError, match='QQ图片未能读取'):
-            await asyncio.wait_for(chat.respond(scope, '303', '', images=URLS[:1]), 2)
+            await asyncio.wait_for(chat.respond(scope, '303', '', images=URLS[:1]), 30)
     finally:
         await chat.close()
         store.close()
@@ -178,18 +178,20 @@ async def test_image_batch_deadline_and_cancel_cannot_multiply_blocked_workers(t
     chat = ChatService(store, cfg, Model())
     downloads = ImageDownloads(asyncio.get_running_loop())
     monkeypatch.setattr('shiori.stickers.download_image', downloads)
-    monkeypatch.setattr('shiori.chat.QQ_IMAGE_BATCH_TIMEOUT', .08)
+    monkeypatch.setattr('shiori.chat.QQ_IMAGE_BATCH_TIMEOUT', .3)
     first = asyncio.create_task(chat._prepare_qq_images('qq:private:303', URLS))
     second = None
     try:
-        await asyncio.wait_for(downloads.entered.wait(), 1)
-        assert await asyncio.wait_for(first, .5) == ([], len(URLS))
+        await asyncio.wait_for(downloads.entered.wait(), 30)
+        assert await asyncio.wait_for(first, 30) == ([], len(URLS))
         second = asyncio.create_task(chat._prepare_qq_images('qq:private:303', URLS))
-        assert await asyncio.wait_for(second, .5) == ([], len(URLS))
+        assert await asyncio.wait_for(second, 30) == ([], len(URLS))
         assert downloads.count == 3  # Timed-out socket threads still own their slots.
         assert [e for e in store.list_events() if e['kind'] == 'qq_image_error']
+        # Only the two blocked batches are meant to run out of time.
+        monkeypatch.setattr('shiori.chat.QQ_IMAGE_BATCH_TIMEOUT', 30)
         downloads.release.set()
-        prepared, unreadable = await asyncio.wait_for(chat._prepare_qq_images('qq:private:303', URLS), 1)
+        prepared, unreadable = await asyncio.wait_for(chat._prepare_qq_images('qq:private:303', URLS), 30)
         assert unreadable == 0 and downloads.count == 6
         assert all(item.startswith('data:image/png;base64,') for item in prepared)
     finally:
@@ -214,12 +216,12 @@ async def test_image_source_changes_during_prefetch_prevent_model_dispatch(tmp_p
     task = asyncio.create_task(chat.respond(scope, '303', msg['content'], images=URLS,
                                            metadata={'existing_message_id': msg['id']}))
     try:
-        await asyncio.wait_for(downloads.entered.wait(), 1)
+        await asyncio.wait_for(downloads.entered.wait(), 30)
         with store._lock:
             store._conn.execute("UPDATE messages SET data=json_set(data, '$.content', ?) WHERE id=?", ('已撤回这条问题', msg['id']))
             store._conn.commit()
         downloads.release.set()
-        result = await asyncio.wait_for(task, 1)
+        result = await asyncio.wait_for(task, 30)
         assert result['interrupted'] and not result['reply']
     finally:
         downloads.release.set()

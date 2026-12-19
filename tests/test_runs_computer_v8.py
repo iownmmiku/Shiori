@@ -19,7 +19,7 @@ def anyio_backend():
 
 
 async def wait_for(predicate):
-    for _ in range(100):
+    for _ in range(3000):
         if predicate():
             return
         await asyncio.sleep(.01)

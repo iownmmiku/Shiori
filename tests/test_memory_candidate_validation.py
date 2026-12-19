@@ -179,12 +179,12 @@ async def test_queued_candidate_write_rechecks_current_authorization(runtime, ch
     ingest = env.chat.memory.ingest_candidates
     def queued(*args, **kwargs):
         loop.call_soon_threadsafe(entered.set)
-        assert release.wait(4)
+        assert release.wait(60)
         return ingest(*args, **kwargs)
     env.chat.memory.ingest_candidates = queued
     task = asyncio.create_task(env.chat._extract('web:default', 'owner'))
     try:
-        await asyncio.wait_for(entered.wait(), 4)
+        await asyncio.wait_for(entered.wait(), 30)
         if change == 'paused':
             env.config['paused'] = True
         elif change == 'auto_memory':
@@ -200,7 +200,7 @@ async def test_queued_candidate_write_rechecks_current_authorization(runtime, ch
         else:
             env.store.update_memory(previous['id'], {'content': '用户现在住在苏州'})
         release.set()
-        result = await asyncio.wait_for(task, 4)
+        result = await asyncio.wait_for(task, 30)
         assert result['skipped'] is True and result['saved'] == 0
         assert [row['id'] for row in env.store.list_memories('web:default')] == [previous['id']]
         assert len(env.chat.memory_lifecycle.pending('web:default', 'owner')) == 4
@@ -219,12 +219,12 @@ async def test_committed_candidates_are_preserved_without_unauthorized_auto_appr
     def saved_then_wait(*args, **kwargs):
         saved = ingest(*args, **kwargs)
         loop.call_soon_threadsafe(entered.set)
-        assert release.wait(4)
+        assert release.wait(60)
         return saved
     env.chat.memory.ingest_candidates = saved_then_wait
     task = asyncio.create_task(env.chat._extract('web:default', 'owner'))
     try:
-        await asyncio.wait_for(entered.wait(), 4)
+        await asyncio.wait_for(entered.wait(), 30)
         current = env.store.list_memories('web:default')[0]
         if change == 'paused':
             env.config['paused'] = True
@@ -235,7 +235,7 @@ async def test_committed_candidates_are_preserved_without_unauthorized_auto_appr
         else:
             current = env.store.update_memory(current['id'], {'content': '由用户更正后的独立描述'})
         release.set()
-        result = await asyncio.wait_for(task, 4)
+        result = await asyncio.wait_for(task, 30)
         saved = env.store.get_memory(current['id'])
         assert saved['status'] == 'pending'
         assert saved['content'] == current['content'] and saved['version'] == current['version']

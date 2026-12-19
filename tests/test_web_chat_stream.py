@@ -156,7 +156,7 @@ def test_stream_yields_before_completion_and_closing_waits_for_producer_cleanup(
         response = chat_stream(Request(), run, lease=lease, lifecycle=lifecycle, authenticated=lambda: True)
         body = response.body_iterator
         assert 'start' in await anext(body)
-        await asyncio.wait_for(produced.wait(), 1)
+        await asyncio.wait_for(produced.wait(), 30)
         assert 'visible before completion' in await anext(body)
         await body.aclose()
         assert cancelled.is_set() and finished.is_set() and not held
@@ -223,12 +223,12 @@ def test_real_tcp_upstream_to_browser_preview_and_cancel(tmp_path, monkeypatch):
             app.state.settings.update({'model': {'base_url': f'http://127.0.0.1:{upstream_port}/v1', 'model': 'fixture', 'tools': False},
                                        'memory': {'semantic_enabled': False}})
             browser_port = serve(app)
-            for _ in range(400):
+            for _ in range(6000):
                 if all(server.started for server in servers): break
                 await asyncio.sleep(.005)
             assert all(server.started for server in servers)
             async with httpx.AsyncClient(base_url=f'http://127.0.0.1:{browser_port}',
-                                         headers={'Authorization': 'Bearer ' + app.state.settings.token}, timeout=5) as client:
+                                         headers={'Authorization': 'Bearer ' + app.state.settings.token}, timeout=30) as client:
                 events = []
                 async with client.stream('POST', '/api/chat', json={'text': '普通问候', 'stream': True}) as response:
                     assert response.status_code == 200
@@ -246,8 +246,8 @@ def test_real_tcp_upstream_to_browser_preview_and_cancel(tmp_path, monkeypatch):
                 async with client.stream('POST', '/api/chat', json={'text': '再发一个普通问候', 'stream': True}) as response:
                     async for line in response.aiter_lines():
                         if line.startswith('data: ') and json.loads(line[6:]).get('type') == 'delta': break
-                await asyncio.wait_for(upstream_closed.wait(), 3)
-                for _ in range(400):
+                await asyncio.wait_for(upstream_closed.wait(), 30)
+                for _ in range(6000):
                     if not app.state.provider._reservations and not app.state.resource_limits()['requests']['active']: break
                     await asyncio.sleep(.005)
                 usage = app.state.store.list_usage()

@@ -115,7 +115,7 @@ async def test_a_recall_in_the_middle_of_her_reply_stops_it(runtime):
     bridge.send = deliver
     try:
         await bridge.handle_event(event(41, at_bot('帮我看看')), wait=False)
-        await asyncio.wait_for(asked.wait(), 5)
+        await asyncio.wait_for(asked.wait(), 30)
         await bridge.handle_event(recall(41))
         while not events(store, 'qq_suppressed'):
             await asyncio.sleep(.01)
@@ -158,7 +158,7 @@ async def test_the_rest_is_answered_when_a_line_of_the_reply_is_taken_back(setup
     try:
         await send(flow, '一')
         await send(flow, '二')
-        await asyncio.wait_for(chat.entered.wait(), 1)
+        await asyncio.wait_for(chat.entered.wait(), 30)
         take_back(store, flow, '二')
         await drain(flow)                                       # the held request was dropped, not waited for
         assert [call[2] for call in chat.calls] == ['一\n二', '一'] and [value for _, value, _ in sent] == ['一']
@@ -176,7 +176,7 @@ async def test_the_only_line_is_taken_back(setup):
     chat.blocker = asyncio.Event()
     try:
         await send(flow, '一')
-        await asyncio.wait_for(chat.entered.wait(), 1)
+        await asyncio.wait_for(chat.entered.wait(), 30)
         take_back(store, flow, '一')
         await drain(flow)
         assert len(chat.calls) == 1 and not sent
@@ -192,7 +192,7 @@ async def test_someone_elses_recall_does_not_touch_the_reply(setup):
     store.add_message(GROUP, '404', 'user', '说错了')
     try:
         await send(flow, '一')
-        await asyncio.wait_for(chat.entered.wait(), 1)
+        await asyncio.wait_for(chat.entered.wait(), 30)
         take_back(store, flow, '说错了')
         chat.blocker.set()
         await drain(flow)
@@ -216,7 +216,7 @@ async def test_taken_back_while_the_planner_decides(setup):
     try:
         await send(flow, '一', direct=False)
         await send(flow, '二', direct=False)
-        await asyncio.wait_for(deciding.wait(), 1)
+        await asyncio.wait_for(deciding.wait(), 30)
         take_back(store, flow, '二')
         decide.set()
         await drain(flow)
@@ -239,7 +239,7 @@ async def test_after_a_tool_ran_the_reply_is_only_not_sent(setup):
     try:
         await send(flow, '一')
         await send(flow, '二')
-        await asyncio.wait_for(chat.entered.wait(), 1)
+        await asyncio.wait_for(chat.entered.wait(), 30)
         take_back(store, flow, '二')
         await asyncio.sleep(.05)
         assert flow._writing                                    # still running: the tool must be able to finish

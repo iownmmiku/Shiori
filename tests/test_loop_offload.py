@@ -176,7 +176,7 @@ async def test_the_delivery_receipt_is_built_off_the_event_loop(tmp_path, monkey
             bridge._pending[action['echo']][1].set_result({'status': 'ok', 'retcode': 0, 'data': {'message_id': len(self.sent)}})
     bridge._socket = Socket()
     try:
-        await asyncio.wait_for(bridge._flow.handle(scope, '303', 'Hello', [], {'at_bot': True}, direct=True), 5)
+        await asyncio.wait_for(bridge._flow.handle(scope, '303', 'Hello', [], {'at_bot': True}, direct=True), 30)
         assert threads == [False]
         receipt = DeliveryLedger(store).list(scope)[0]
         # Built with its sources; once every part went out, the stored copy keeps only their count.

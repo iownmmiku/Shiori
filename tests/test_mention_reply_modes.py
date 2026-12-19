@@ -57,7 +57,7 @@ async def test_disabled_mandatory_mention_runs_planner_in_quiet_nonproactive_sco
     choose(chat, action)
     try:
         result = await asyncio.wait_for(send(flow, '你好' if kind == 'at' else '小栞，你好',
-                                             direct=kind == 'at', wait=True), 1)
+                                             direct=kind == 'at', wait=True), 30)
         assert result['accepted'] is (action == 'reply')
         assert len(chat.provider.calls) == 1
         assert len(chat.calls) == (1 if action == 'reply' else 0)
@@ -121,8 +121,8 @@ async def test_no_debounce_mention_supersedes_waiting_ordinary_group_batch(setup
     try:
         result = await send(flow, '大家晚上好', direct=False)
         assert result['code'] == 'planner_buffered' and not chat.provider.calls
-        result = await asyncio.wait_for(send(flow, '我有一个问题', wait=True), 1)
-        await asyncio.wait_for(drain(flow), 1)
+        result = await asyncio.wait_for(send(flow, '我有一个问题', wait=True), 30)
+        await asyncio.wait_for(drain(flow), 30)
         assert result['accepted']
         assert len(chat.provider.calls) == len(chat.calls) == 1
         assert chat.provider.calls[0]['current_message_text'] == '我有一个问题'
@@ -247,7 +247,7 @@ async def test_optional_mention_planner_rechecks_settings_and_authority_in_fligh
     chat.provider.complete = complete
     pending = asyncio.create_task(send(flow, '请回答这个问题', wait=True))
     try:
-        await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.wait_for(entered.wait(), 30)
         if change == 'mandatory':
             store.upsert_scope({'id': 'qq:group:202', 'trigger_at': True})
         elif change == 'planner':
@@ -260,7 +260,7 @@ async def test_optional_mention_planner_rechecks_settings_and_authority_in_fligh
         else:
             store.clear_messages('qq:group:202')
         release.set()
-        assert not (await asyncio.wait_for(pending, 1))['accepted']
+        assert not (await asyncio.wait_for(pending, 30))['accepted']
         assert not chat.calls and not setup[4]
     finally:
         release.set()
@@ -275,7 +275,7 @@ async def test_optional_mention_delivery_rechecks_live_settings_after_generation
     chat.blocker = asyncio.Event()
     try:
         await send(flow, '等待生成期间的权限检查')
-        await asyncio.wait_for(chat.entered.wait(), 1)
+        await asyncio.wait_for(chat.entered.wait(), 30)
         if change == 'mandatory':
             store.upsert_scope({'id': 'qq:group:202', 'trigger_at': True})
         elif change == 'pause':

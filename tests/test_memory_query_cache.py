@@ -21,7 +21,7 @@ def config(**options):
     cfg['model'].update(base_url='https://fixture.invalid/v1', model='chat')
     cfg['memory'].update(semantic_enabled=True, embedding_model='fixture',
         background_indexing=True, query_cache_ttl_seconds=30, query_cache_entries=64,
-        vector_cache_mb=1)
+        vector_cache_mb=1, semantic_timeout_seconds=120)
     cfg['memory'].update(options)
     return cfg
 
@@ -119,7 +119,7 @@ async def test_distinct_queries_do_not_hold_the_scoring_lock_across_embedding(tm
     try:
         tasks = [asyncio.create_task(engine.inspect('web:default', 'owner', query))
                  for query in ('咖啡饮料', '饮料偏好')]
-        for _ in range(100):
+        for _ in range(3000):
             if len(entered) == 2:
                 break
             await asyncio.sleep(.01)
@@ -145,8 +145,8 @@ async def test_close_drains_query_jobs_and_clears_all_derived_cache(tmp_path):
     store, _, engine = setup(tmp_path, embed)
     query = asyncio.create_task(engine.inspect('web:default', 'owner', '咖啡饮料'))
     try:
-        await asyncio.wait_for(entered.wait(), 1)
-        await asyncio.wait_for(engine.aclose(), 1)
+        await asyncio.wait_for(entered.wait(), 30)
+        await asyncio.wait_for(engine.aclose(), 30)
         result = await asyncio.gather(query, return_exceptions=True)
         assert isinstance(result[0], asyncio.CancelledError)
         assert not engine._query_jobs and not engine._query_cache and not engine._decoded_vectors

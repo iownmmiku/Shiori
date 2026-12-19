@@ -277,7 +277,7 @@ def test_cleanup_failure_cannot_replace_cancellation_after_a_filter_marker():
                 httpx.Response(200, headers={'content-type': 'text/event-stream'}, stream=stream))) as client:
             task = asyncio.create_task(receive_chat(client, 'https://fixture.invalid/v1', {}, {},
                 on_event=lambda *_: received.set()))
-            await asyncio.wait_for(received.wait(), 1)
+            await asyncio.wait_for(received.wait(), 30)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task

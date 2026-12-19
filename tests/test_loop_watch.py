@@ -78,7 +78,7 @@ async def test_reports_are_capped_and_a_failing_recorder_is_harmless():
 
 def hold_the_store(started, release):
     started.set()
-    release.wait(5)
+    release.wait(60)
 
 
 @pytest.mark.anyio
@@ -87,7 +87,7 @@ async def test_a_stall_also_names_the_other_threads_busy_in_project_code():
     seen, started, release = [], threading.Event(), threading.Event()
     holder = threading.Thread(target=hold_the_store, args=(started, release), name='fixture-holder')
     holder.start()
-    started.wait(2)
+    started.wait(30)
     watcher = watch(seen, project=('tests/',))
     try:
         await watcher.start()

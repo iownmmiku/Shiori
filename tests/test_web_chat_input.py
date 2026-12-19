@@ -191,11 +191,11 @@ def test_clearing_batch_sources_while_model_waits_prevents_answer_commit(client,
         json={'messages': [{'text': '第一条'}, {'text': '第二条'}], 'stream': stream})))
     worker.start()
     try:
-        assert entered.wait(4)
+        assert entered.wait(30)
         assert http.delete('/api/messages').status_code == 200
     finally:
         proceed.set()
-        worker.join(5)
+        worker.join(30)
     assert not worker.is_alive() and responses
     response = responses[0]
     if stream:
@@ -225,9 +225,9 @@ def test_stream_batch_logout_cancels_producer_and_never_commits_answer(client, m
         json={'messages': [{'text': '第一条'}, {'text': '第二条'}], 'stream': True})))
     worker.start()
     try:
-        assert entered.wait(4)
+        assert entered.wait(30)
         assert http.post('/api/auth/logout').status_code == 200
-        worker.join(4)
+        worker.join(30)
         assert not worker.is_alive() and cancelled.is_set()
         events = [json.loads(line[6:]) for line in responses[0].text.splitlines() if line.startswith('data: ')]
         assert events[-1]['type'] == 'error' and events[-1]['code'] == 'authentication_required'
@@ -236,7 +236,7 @@ def test_stream_batch_logout_cancels_producer_and_never_commits_answer(client, m
     finally:
         if worker.is_alive():
             http.post('/api/auth/logout')
-            worker.join(4)
+            worker.join(30)
 
 
 def test_time_endpoint_requires_auth_reports_effective_timezone_and_disable_switch(client):

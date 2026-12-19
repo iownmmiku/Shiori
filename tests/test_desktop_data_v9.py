@@ -136,7 +136,7 @@ def test_private_activation_requires_secret_and_no_origin():
             assert result.value.code == 403
         assert not shown.is_set()
         assert startup.wake_instance({'activation': server.record, 'opener': opener})
-        assert shown.wait(1)
+        assert shown.wait(30)
     finally:
         server.close()
 

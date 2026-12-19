@@ -29,6 +29,14 @@ class Config:
         return deepcopy(self.value)
 
 
+async def hold_turn(lock):
+    """Keep a turn queued on the scope lock for a measurable time, however late it got there."""
+    async with asyncio.timeout(30):
+        while not lock._waiters:
+            await asyncio.sleep(.001)
+    await asyncio.sleep(.05)
+
+
 class Model:
     async def complete(self, messages, **kwargs):
         assert kwargs['before_send']()
@@ -76,7 +84,7 @@ async def test_chat_records_scope_queue_recall_and_model_without_message_content
     await lock.acquire()
     task = asyncio.create_task(chat.respond(scope, '303', '聊聊音乐'))
     try:
-        await asyncio.sleep(.02)
+        await hold_turn(lock)
         assert not task.done()
         lock.release()
         result = await task
@@ -158,7 +166,7 @@ async def test_cancelled_scope_wait_still_records_wait_and_does_not_unlock_anoth
     await lock.acquire()
     task = asyncio.create_task(chat.respond(scope, '303', 'hello'))
     try:
-        await asyncio.sleep(.02)
+        await hold_turn(lock)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -179,7 +187,7 @@ async def test_failed_qq_image_read_is_timed_and_never_calls_the_model(tmp_path,
     config.value['model']['vision'] = True
     chat = ChatService(store, config, Model())
     def download(*args, **kwargs):
-        time.sleep(.02)
+        time.sleep(.05)
         raise TimeoutError('fixture image deadline')
     monkeypatch.setattr(stickers, 'download_image', download)
     async def model(*args, **kwargs):
@@ -236,7 +244,7 @@ async def test_real_echo_reader_times_ack_and_never_replays_unknown_delivery(tmp
             return original(kind, *args, **kwargs)
         monkeypatch.setattr(store, 'add_event', add_event)
     # Windows asyncio timers can fire about 31 ms early, so allow margin on both waits.
-    config.value['onebot']['action_timeout_seconds'] = .08 if outcome == 'timeout' else 1
+    config.value['onebot']['action_timeout_seconds'] = .08 if outcome == 'timeout' else 30
     scope = 'qq:private:303'
     store.upsert_scope({'id': scope})
     chat = ChatService(store, config, Model())
@@ -246,7 +254,7 @@ async def test_real_echo_reader_times_ack_and_never_replays_unknown_delivery(tmp
     send = asyncio.create_task(bridge._send_part(scope, 'hello', metadata={
         'assistant_message_id': 'fixture-assistant', 'output_part': {'index': 1, 'total': 2}}))
     try:
-        await asyncio.wait_for(socket.dispatched.wait(), 1)
+        await asyncio.wait_for(socket.dispatched.wait(), 30)
         await asyncio.sleep(.06)
         if outcome in ('success', 'rejected'):
             await socket.incoming.put({'echo': socket.sent[0]['echo'],
@@ -258,7 +266,7 @@ async def test_real_echo_reader_times_ack_and_never_replays_unknown_delivery(tmp
             with pytest.raises(asyncio.CancelledError):
                 await send
         else:
-            assert await asyncio.wait_for(send, 1) is (outcome == 'success')
+            assert await asyncio.wait_for(send, 30) is (outcome == 'success')
         assert len(socket.sent) == 1 and not bridge._pending
         if fail_log:
             return

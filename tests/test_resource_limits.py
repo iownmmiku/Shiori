@@ -30,16 +30,34 @@ def fact(store, content='喜欢咖啡', **fields):
     return store.create_memory({'scope_id':'web:default', 'user_id':'owner', 'content':content, **fields})
 
 
+def held_deadline(monkeypatch):
+    """Run the online budget's real timer, but let it expire when the test says so.
+
+    A short wall-clock budget can be used up by local work on a slow machine
+    before the phase under test has even started.
+    """
+    timers, original = [], asyncio.timeout_at
+    def timeout_at(when):
+        timers.append((when, original(when)))
+        return timers[-1][1]
+    monkeypatch.setattr(asyncio, 'timeout_at', timeout_at)
+    def expire():
+        assert len(timers) == 1, 'one budget covers every phase'
+        timers[0][1].reschedule(asyncio.get_running_loop().time())
+    return timers, expire
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize('slow_phase', ['query', 'documents', 'lock'])
-async def test_semantic_deadline_includes_query_documents_and_engine_lock(tmp_path, slow_phase):
+async def test_semantic_deadline_includes_query_documents_and_engine_lock(tmp_path, monkeypatch, slow_phase):
     store = Store(tmp_path)
     wanted = fact(store)
-    calls = []
+    calls, (timers, expire) = [], held_deadline(monkeypatch)
     async def embed(texts, **kwargs):
         calls.append(texts)
         if slow_phase == 'query' or slow_phase == 'documents' and len(calls) == 2:
-            await asyncio.sleep(10)
+            expire()
+            await asyncio.Event().wait()
         return [[1., 0.] for _ in texts]
     engine = MemoryEngine(store, config(), embed)
     # Build the lexical index before timing the shared online budget. The first
@@ -49,10 +67,15 @@ async def test_semantic_deadline_includes_query_documents_and_engine_lock(tmp_pa
     if slow_phase == 'lock':
         await engine._semantic_lock.acquire()
     try:
-        budget = .6
-        started = asyncio.get_running_loop().time()
-        result = await engine.inspect('web:default', 'owner', '咖啡', semantic_deadline=started + budget)
-        assert asyncio.get_running_loop().time() - started < 3
+        deadline = asyncio.get_running_loop().time() + 600
+        task = asyncio.create_task(engine.inspect('web:default', 'owner', '咖啡', semantic_deadline=deadline))
+        if slow_phase == 'lock':
+            async with asyncio.timeout(30):
+                while not engine._semantic_lock._waiters:
+                    await asyncio.sleep(.001)
+            expire()
+        result = await asyncio.wait_for(task, 30)
+        assert timers[0][0] == deadline
         assert result['mode'] == 'lexical' and result['items'][0]['id'] == wanted['id']
         assert result['semantic']['error'] == 'TimeoutError'
         assert len(calls) == {'query': 1, 'documents': 2, 'lock': 0}[slow_phase]
@@ -85,14 +108,15 @@ async def test_external_cancellation_is_not_converted_to_lexical_reply(tmp_path)
 
 
 @pytest.mark.anyio
-async def test_reply_queries_share_one_semantic_deadline(tmp_path):
+async def test_reply_queries_share_one_semantic_deadline(tmp_path, monkeypatch):
     store = Store(tmp_path)
     wanted = fact(store)
-    calls = []
+    calls, (timers, expire) = [], held_deadline(monkeypatch)
     async def embed(texts, **kwargs):
         calls.append(texts)
-        await asyncio.sleep(10)
-    cfg = config(semantic_timeout_seconds=.04)
+        expire()
+        await asyncio.Event().wait()
+    cfg = config(semantic_timeout_seconds=120, foreground_semantic_timeout_seconds=120)
     engine = MemoryEngine(store, cfg, embed)
     chat = object.__new__(ChatService)
     chat.store, chat.memory = store, engine
@@ -101,7 +125,10 @@ async def test_reply_queries_share_one_semantic_deadline(tmp_path):
     try:
         # Build the lexical index before timing the shared online budget.
         await engine._rank_async('web:default', 'owner', cfg, '咖啡')
-        result = await chat._recall_context('web:default', 'owner', '咖啡', ['咖啡偏好', '咖啡记忆', '咖啡习惯'])
+        started = asyncio.get_running_loop().time()
+        result = await asyncio.wait_for(
+            chat._recall_context('web:default', 'owner', '咖啡', ['咖啡偏好', '咖啡记忆', '咖啡习惯']), 30)
+        assert started + 120 <= timers[0][0] <= asyncio.get_running_loop().time() + 120
         assert len(calls) == 1 and wanted['id'] in {item['id'] for item in result}
     finally:
         engine.close()

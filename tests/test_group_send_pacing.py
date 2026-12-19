@@ -228,7 +228,7 @@ async def test_tight_window_folds_the_remaining_parts_into_one_message(tmp_path)
     bridge._pacer.learn(SCOPE, 2)
     socket = bridge._socket = Socket(bridge)
     try:
-        await asyncio.wait_for(bridge._flow.handle(SCOPE, '303', 'Hello', [], {'at_bot': True}, direct=True), 3)
+        await asyncio.wait_for(bridge._flow.handle(SCOPE, '303', 'Hello', [], {'at_bot': True}, direct=True), 30)
         assert socket.texts() == ['First.', 'Second.\nThird.']
         folded = [item for item in events(store, 'qq_output') if '合并' in item['message']]
         assert folded and folded[0]['details']['original_parts'] == 3
@@ -245,7 +245,7 @@ async def test_refused_part_stays_resumable_in_the_receipt(tmp_path):
     store, chat, bridge = flow_fixture(tmp_path)
     socket = bridge._socket = Socket(bridge, [{'status': 'ok', 'retcode': 0, 'data': {'message_id': 1}}, NOT_FRIEND])
     try:
-        await asyncio.wait_for(bridge._flow.handle(SCOPE, '303', 'Hello', [], {'at_bot': True}, direct=True), 3)
+        await asyncio.wait_for(bridge._flow.handle(SCOPE, '303', 'Hello', [], {'at_bot': True}, direct=True), 30)
         assert len(socket.sent) == 2
         receipt = DeliveryLedger(store).list(SCOPE)[0]
         assert [part['status'] for part in receipt['parts']] == ['confirmed', 'pending', 'pending']
@@ -263,7 +263,7 @@ async def test_rate_limited_reply_part_is_delivered_after_waiting(tmp_path):
     ok = {'status': 'ok', 'retcode': 0, 'data': {'message_id': 1}}
     socket = bridge._socket = Socket(bridge, [ok, LIMITED])
     try:
-        await asyncio.wait_for(bridge._flow.handle(SCOPE, '303', 'Hello', [], {'at_bot': True}, direct=True), 5)
+        await asyncio.wait_for(bridge._flow.handle(SCOPE, '303', 'Hello', [], {'at_bot': True}, direct=True), 30)
         # After the refusal the group's limit is known (5), so nothing else is
         # folded and the refused part is sent again before the third.
         assert socket.texts() == ['First.', 'Second.', 'Second.', 'Third.']

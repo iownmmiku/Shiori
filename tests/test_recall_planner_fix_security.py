@@ -27,7 +27,7 @@ def memory_config():
     cfg['model'].update(base_url='https://fixture.invalid/v1', model='fixture', api_key='fixture-key-one')
     cfg['memory'].update(semantic_enabled=True, embedding_model='embedding-fixture',
         background_indexing=True, query_cache_ttl_seconds=30, query_cache_entries=64,
-        vector_cache_mb=1)
+        vector_cache_mb=1, semantic_timeout_seconds=120)
     return cfg
 
 
@@ -151,15 +151,15 @@ async def test_one_waiter_cancel_does_not_cancel_another_current_query(tmp_path)
     first = second = None
     try:
         first = asyncio.create_task(engine.inspect('web:default', 'owner', query))
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), 30)
         second = asyncio.create_task(engine.inspect('web:default', 'owner', query))
-        await asyncio.wait_for(both_ranked.wait(), 2)
+        await asyncio.wait_for(both_ranked.wait(), 30)
         await asyncio.sleep(0)
         first.cancel()
         with pytest.raises(asyncio.CancelledError):
             await first
         release.set()
-        result = await asyncio.wait_for(second, 2)
+        result = await asyncio.wait_for(second, 30)
         assert result['items'][0]['id'] == target['id']
         assert calls == [(query,)]
     finally:
@@ -195,12 +195,12 @@ async def test_last_query_waiter_cancel_drains_request_and_allows_fresh_retry(tm
     task = None
     try:
         task = asyncio.create_task(engine.inspect('web:default', 'owner', query))
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), 30)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        await asyncio.wait_for(upstream_cancelled.wait(), 2)
-        result = await asyncio.wait_for(engine.inspect('web:default', 'owner', query), 2)
+        await asyncio.wait_for(upstream_cancelled.wait(), 30)
+        result = await asyncio.wait_for(engine.inspect('web:default', 'owner', query), 30)
         assert result['items']
         assert calls == [(query,), (query,)]
     finally:
@@ -246,10 +246,10 @@ async def test_shared_recall_timeout_drains_last_query_and_forbids_further_billi
     try:
         task = asyncio.create_task(engine.inspect('web:default', 'owner', '喜欢的饮料',
                                                   semantic_deadline=budget))
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), 30)
         assert len(deadlines) == 1
         deadlines[0].reschedule(loop.time())
-        first = await asyncio.wait_for(task, 2)
+        first = await asyncio.wait_for(task, 30)
         assert first['items'][0]['id'] == target['id']
         assert first['semantic']['error'] == 'TimeoutError'
         assert budget.exhausted
@@ -259,7 +259,7 @@ async def test_shared_recall_timeout_drains_last_query_and_forbids_further_billi
         # prevent another billed call even if the timer fired slightly early.
         assert loop.time() < budget.deadline
         next_query = await asyncio.wait_for(engine.inspect('web:default', 'owner', '咖啡',
-                                                           semantic_deadline=budget), 2)
+                                                           semantic_deadline=budget), 30)
         assert next_query['items']
         assert calls == [('喜欢的饮料',)]
         assert len(deadlines) == 1
@@ -288,10 +288,10 @@ async def test_permission_revocation_while_query_waits_never_publishes_old_proje
     task = None
     try:
         task = asyncio.create_task(engine.inspect('web:default', 'owner', '喜欢的饮料'))
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), 30)
         cfg['paused'] = True
         release.set()
-        result = await asyncio.wait_for(task, 2)
+        result = await asyncio.wait_for(task, 30)
         assert not result['items']
         assert calls == [('喜欢的饮料',)]
     finally:

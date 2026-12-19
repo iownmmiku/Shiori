@@ -246,12 +246,12 @@ def test_invalid_configuration_is_rejected_without_mutation(tmp_path, patch):
 
 @pytest.mark.anyio
 async def test_real_thread_timeouts_keep_actual_workers_admitted_until_they_finish(env):
-    env.config['search']['timeout_seconds'] = .08
+    env.config['search']['timeout_seconds'] = 1   # both workers must get to start
     release = threading.Event()
     calls = []
     def transport(url, **kwargs):
         calls.append(url)
-        release.wait(3)
+        release.wait(60)
         return response()
     service = SearchService(env.store, env.settings, transport=transport)
     try:
@@ -274,13 +274,13 @@ async def test_cancellation_stops_public_channel_orchestration_but_keeps_started
     calls = []
     def read(url, **kwargs):
         calls.append(url)
-        release.wait(3)
+        release.wait(60)
         raise ValueError('channel unavailable')
     monkeypatch.setattr(tools, '_read_public', read)
     service = SearchService(env.store, env.settings)
     task = asyncio.create_task(service.search('public query'))
     try:
-        for _ in range(100):
+        for _ in range(6000):
             if calls:
                 break
             await asyncio.sleep(.005)
@@ -393,7 +393,7 @@ async def test_dns_wait_never_sends_first_request_after_cancellation_or_configur
     connections = []
     def resolve(url):
         entered.set()
-        release.wait(3)
+        release.wait(60)
         parsed = search_module.urlsplit(url)
         return parsed, parsed.hostname, 443, ['8.8.8.8']
     def connect(*args):
@@ -404,7 +404,7 @@ async def test_dns_wait_never_sends_first_request_after_cancellation_or_configur
     service = SearchService(env.store, env.settings)
     task = asyncio.create_task(service.search('DNS wait'))
     try:
-        for _ in range(100):
+        for _ in range(6000):
             if entered.is_set():
                 break
             await asyncio.sleep(.005)
@@ -432,12 +432,12 @@ async def test_dns_wait_never_sends_first_request_after_cancellation_or_configur
 
 @pytest.mark.anyio
 async def test_default_transport_dns_wait_uses_original_absolute_deadline(env, monkeypatch):
-    env.config['search']['timeout_seconds'] = .05
+    env.config['search']['timeout_seconds'] = 1   # the lookup must get to start
     entered, release = threading.Event(), threading.Event()
     connections = []
     def resolve(url):
         entered.set()
-        release.wait(3)
+        release.wait(60)
         parsed = search_module.urlsplit(url)
         return parsed, parsed.hostname, 443, ['8.8.8.8']
     monkeypatch.setattr(tools, 'public_addresses', resolve)

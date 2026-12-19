@@ -180,7 +180,7 @@ async def test_start_stop_are_nonblocking_and_sdk_credentials_stay_internal(tmp_
     monkeypatch.setattr(bridge, "_build_client", lambda: client)
     try:
         await bridge.start()
-        await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.wait_for(entered.wait(), 30)
         assert client.credentials == {"appid": "app", "secret": "test-secret"}
         assert bridge.status()["connected"] is True
         assert "test-secret" not in str(bridge.status())

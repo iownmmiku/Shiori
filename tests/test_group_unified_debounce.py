@@ -39,7 +39,7 @@ async def test_mixed_followups_during_generation_form_one_next_turn(setup):
     chat.blocker = asyncio.Event()
     try:
         await send(flow, '开始的一轮', user='101')
-        await asyncio.wait_for(chat.entered.wait(), 1)
+        await asyncio.wait_for(chat.entered.wait(), 30)
         await send(flow, '后续成员甲', user='404')
         await asyncio.sleep(.12)
         await send(flow, '后续成员乙', user='505')
@@ -62,7 +62,7 @@ async def test_member_stop_cannot_cancel_an_active_mixed_turn(setup):
     try:
         await send(flow, '成员甲当前问题', user='101')
         await send(flow, '成员乙当前问题', user='404')
-        await asyncio.wait_for(chat.entered.wait(), 1)
+        await asyncio.wait_for(chat.entered.wait(), 30)
         await send(flow, '停止回复', user='404')
         chat.blocker.set()
         await drain(flow)

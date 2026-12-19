@@ -254,6 +254,6 @@ async def test_cancel_midstream_removes_partial_file(tmp_path):
         return httpx.Response(200,stream=SlowStream())
     item=updates.UpdateManager(tmp_path,client_factory=lambda:httpx.AsyncClient(transport=httpx.MockTransport(respond)))
     await item.check();item.start_download(12,'installer')
-    await asyncio.wait_for(entered.wait(),2);await item.cancel()
+    await asyncio.wait_for(entered.wait(),30);await item.cancel()
     assert item.download['status']=='cancelled' and not list(item.folder.rglob('*.part'))
     assert not list(item.folder.rglob('*.exe'))

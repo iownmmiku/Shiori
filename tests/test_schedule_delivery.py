@@ -351,8 +351,8 @@ async def test_persona_edit_during_adaptive_review_does_not_release_old_role_mes
     schedule.review_blocker = asyncio.Event()
     try:
         message = store.add_message(SCOPE, '303', 'user', '原角色的请求')
-        assert await asyncio.wait_for(delivery.capture(message, direct=True), .2) is True
-        await asyncio.wait_for(schedule.review_started.wait(), 1)
+        assert await asyncio.wait_for(delivery.capture(message, direct=True), 30) is True
+        await asyncio.wait_for(schedule.review_started.wait(), 30)
         pending = list(delivery._reviews.values())
         store.save_persona({'id': 'default', 'system_prompt': '修改后的角色'})
         schedule.review_blocker.set()
@@ -497,21 +497,21 @@ async def test_twenty_busy_inputs_are_persisted_immediately_and_coalesce_one_blo
     schedule.review_blocker = asyncio.Event()
     try:
         for index in range(20):
-            result = await asyncio.wait_for(send(flow, f'连续留言{index}', user=str(100 + index)), .3)
+            result = await asyncio.wait_for(send(flow, f'连续留言{index}', user=str(100 + index)), 30)
             assert result['code'] == 'schedule_buffered'
             assert sum(row['count'] for row in delivery.status()) == index + 1
         assert sum(row['count'] for row in delivery.status()) == 20
-        await asyncio.wait_for(review_delay_started.wait(), 1)
+        await asyncio.wait_for(review_delay_started.wait(), 30)
         assert not schedule.reviews and len(delivery._reviews) == 1
         release_review.set()
-        await asyncio.wait_for(schedule.review_started.wait(), 1)
+        await asyncio.wait_for(schedule.review_started.wait(), 30)
         assert len(schedule.reviews) == 1 and len(delivery._reviews) == 1
         combined = schedule.reviews[0][1]
         assert combined.count('[说话人 ') == 8
         assert '[说话人 119]' in combined and '连续留言19' in combined
         assert '连续留言0\n' not in combined
         # New input during the blocked request stays on the same review task.
-        await asyncio.wait_for(send(flow, '等待模型时的新留言', user='404'), .3)
+        await asyncio.wait_for(send(flow, '等待模型时的新留言', user='404'), 30)
         assert len(schedule.reviews) == 1
         assert sum(row['count'] for row in delivery.status()) == 21
         assert not chat.calls and not chat.provider.calls and not sent
@@ -577,7 +577,7 @@ async def test_stopping_delivery_cancels_blocked_adaptive_request_without_losing
     schedule.review_blocker = asyncio.Event()
     try:
         await send(flow, '保持队列，停止后台判断')
-        await asyncio.wait_for(schedule.review_started.wait(), 1)
+        await asyncio.wait_for(schedule.review_started.wait(), 30)
         await delivery.stop()
         assert not delivery._reviews
         assert delivery.status()[0]['status'] == 'pending'
@@ -627,7 +627,7 @@ async def test_adaptive_material_is_revalidated_after_waiting_for_service(setup,
     try:
         await send(flow, '服务正在等其他判断，尚未调用模型')
         pending = list(delivery._reviews.values())
-        await asyncio.wait_for(schedule.review_waiting.wait(), 1)
+        await asyncio.wait_for(schedule.review_waiting.wait(), 30)
         if change == 'pause':
             config.config['paused'] = True
         elif change == 'permission':

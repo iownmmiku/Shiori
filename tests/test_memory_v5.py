@@ -33,7 +33,7 @@ def shared(store):
 
 def config():
     return {"model": {"base_url": "https://provider.invalid/v1", "model": "chat", "api_key": "test-secret"},
-            "memory": {"semantic_enabled": True, "embedding_model": "embed", "top_k": 8},
+            "memory": {"semantic_enabled": True, "embedding_model": "embed", "top_k": 8, "semantic_timeout_seconds": 120},
             "onebot": {"enabled": True, "adapter": "napcat", "allowed_groups": ["1", "2"]},
             "context": {"enabled": True, "trigger_messages": 2, "keep_recent": 1, "max_chars": 18000}}
 

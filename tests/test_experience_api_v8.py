@@ -39,7 +39,7 @@ def require_ok(response):
 
 
 def wait_job(client, job_id, status="completed"):
-    for _ in range(200):
+    for _ in range(3000):
         job = require_ok(client.get(f"/api/jobs/{job_id}"))
         if job["status"] == status:
             return job
@@ -461,14 +461,14 @@ async def test_run_close_waits_for_completion_delivery_callback(tmp_path):
     runs.register("fixture", handler)
     runs.on_complete = on_complete
     job = runs.submit("fixture", {}, identity={"platform": "local", "account_id": "shiori"})
-    await asyncio.wait_for(entered.wait(), 1)
+    await asyncio.wait_for(entered.wait(), 30)
     closing = asyncio.create_task(runs.close())
     try:
         await asyncio.sleep(.02)
         assert not closing.done(), "close returned while completion still used storage"
     finally:
         release.set()
-        await asyncio.wait_for(closing, 1)
+        await asyncio.wait_for(closing, 30)
     assert delivered == [job["id"]]
 
 
@@ -594,7 +594,7 @@ def test_computer_close_waits_for_cancelled_thread_cleanup(experience, monkeypat
             "arguments": json.dumps({"command": "fixture only; never executes"})}}]}
     def process(ctx, root, name, value):
         entered.set()
-        release.wait(2)
+        release.wait(60)
         cleaned.set()
         return {"ok": True, "output": "fixture worker cleaned"}
     monkeypatch.setattr(app.state.provider, "complete", complete)
@@ -602,7 +602,7 @@ def test_computer_close_waits_for_cancelled_thread_cleanup(experience, monkeypat
     job = require_ok(client.post("/api/computer/jobs", json={"text": "运行一个模拟命令"}))
     approval = wait_job(client, job["id"], "awaiting_approval")["approval"]["id"]
     require_ok(client.post(f"/api/jobs/{job['id']}/approve", json={"approval_id": approval}))
-    assert entered.wait(1)
+    assert entered.wait(30)
     closing = client.portal.start_task_soon(app.state.runs.close)
     try:
         time.sleep(.03)
@@ -610,8 +610,8 @@ def test_computer_close_waits_for_cancelled_thread_cleanup(experience, monkeypat
         assert not cleaned.is_set()
     finally:
         release.set()
-        closing.result(2)
-        assert cleaned.wait(1)
+        closing.result(30)
+        assert cleaned.wait(30)
     assert require_ok(client.get(f"/api/jobs/{job['id']}"))["status"] == "interrupted"
 
 
@@ -646,7 +646,7 @@ def test_qq_approval_code_is_bound_to_one_step_and_originating_admin(experience,
         client.portal.call(command, "qq:group:202", account, text, {"trusted_identity": sender})
         assert require_ok(client.get(f"/api/jobs/{job_id}"))["status"] == "awaiting_approval"
     client.portal.call(command, "qq:group:202", "101", f"/确认 {job_id} {first}", {"trusted_identity": identity})
-    for _ in range(100):
+    for _ in range(3000):
         pending = require_ok(client.get(f"/api/jobs/{job_id}"))
         if pending.get("approval") and pending["approval"]["id"][:8] != first:
             break

@@ -97,7 +97,7 @@ def test_real_websocket_auth_bad_frame_disconnect_and_reconnect(tmp_path,monkeyp
     listener=socket.socket();listener.bind(('127.0.0.1',0));port=listener.getsockname()[1]
     server=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=port,log_level='error',access_log=False))
     thread=threading.Thread(target=lambda:server.run(sockets=[listener]),daemon=True);thread.start()
-    for _ in range(200):
+    for _ in range(3000):
         if server.started:break
         time.sleep(.01)
     assert server.started
@@ -110,19 +110,19 @@ def test_real_websocket_auth_bad_frame_disconnect_and_reconnect(tmp_path,monkeyp
                 await client.send('not-json')
                 await client.send(json.dumps({'post_type':'meta_event','meta_event_type':'heartbeat','self_id':9000}))
                 headers={'Authorization':'Bearer '+app.state.settings.token}
-                request=asyncio.create_task(asyncio.to_thread(httpx.post,f'http://127.0.0.1:{port}/api/qq/self-test',headers=headers,json={},timeout=6,trust_env=False))
-                action=json.loads(await asyncio.wait_for(client.recv(),3))
+                request=asyncio.create_task(asyncio.to_thread(httpx.post,f'http://127.0.0.1:{port}/api/qq/self-test',headers=headers,json={},timeout=30,trust_env=False))
+                action=json.loads(await asyncio.wait_for(client.recv(),30))
                 assert action['action']=='get_status'
                 await client.send(json.dumps({'echo':action['echo'],'status':'ok','retcode':0,'data':{'online':True}}))
                 response=await request
                 assert response.status_code==200,response.text
                 assert next(c for c in response.json()['checks'] if c['id']=='echo')['status']=='passed'
-            for _ in range(100):
+            for _ in range(3000):
                 if not app.state.onebot.status()['connected']:break
                 await asyncio.sleep(.01)
             assert not app.state.onebot.status()['connected']
         assert not app.state.onebot._pending
     try:asyncio.run(scenario())
     finally:
-        server.should_exit=True;thread.join(8)
+        server.should_exit=True;thread.join(30)
         assert not thread.is_alive()

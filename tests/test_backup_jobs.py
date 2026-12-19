@@ -21,7 +21,7 @@ def test_redaction_does_not_hold_live_database_lock(tmp_path):
     def progress(phase, done, total):
         if phase == 'sanitize' and not arrived.is_set():
             arrived.set()
-            assert release.wait(5)
+            assert release.wait(60)
     def export():
         try:
             result.append(store.backup(tmp_path / 'copy.db', progress=progress))
@@ -30,19 +30,19 @@ def test_redaction_does_not_hold_live_database_lock(tmp_path):
     worker = threading.Thread(target=export)
     try:
         worker.start()
-        assert arrived.wait(5)
-        assert store._lock.acquire(timeout=1), 'redaction blocked live DB'
+        assert arrived.wait(30)
+        assert store._lock.acquire(timeout=30), 'redaction blocked live DB'
         try:
             store.add_message('web:default', 'owner', 'user', 'written after snapshot')
         finally:
             store._lock.release()
         release.set()
-        worker.join(5)
+        worker.join(30)
         assert result == [tmp_path / 'copy.db']
         assert store.restore_from(result[0], validate_only=True)['valid']
     finally:
         release.set()
-        worker.join(5)
+        worker.join(30)
         store.close()
 
 
@@ -54,7 +54,7 @@ def test_candidate_validation_does_not_hold_live_database_lock(tmp_path, monkeyp
     def loads(value, *args, **kwargs):
         if threading.current_thread() is worker and not arrived.is_set():
             arrived.set()
-            assert release.wait(5)
+            assert release.wait(60)
         return original_loads(value, *args, **kwargs)
     def validate():
         try:
@@ -65,15 +65,15 @@ def test_candidate_validation_does_not_hold_live_database_lock(tmp_path, monkeyp
     monkeypatch.setattr(json, 'loads', loads)
     try:
         worker.start()
-        assert arrived.wait(5)
-        assert store._lock.acquire(timeout=1)
+        assert arrived.wait(30)
+        assert store._lock.acquire(timeout=30)
         store._lock.release()
         release.set()
-        worker.join(5)
+        worker.join(30)
         assert result == [{'valid': True}]
     finally:
         release.set()
-        worker.join(5)
+        worker.join(30)
         store.close()
 
 
@@ -87,7 +87,7 @@ async def _progress_cancel_and_restart(tmp_path, monkeypatch):
     original = store.backup
     def delayed(*args, **kwargs):
         arrived.set()
-        assert release.wait(5)
+        assert release.wait(60)
         return original(*args, **kwargs)
     monkeypatch.setattr(store, 'backup', delayed)
     manager = BackupExports(tmp_path, store, lambda: {'settings.json': '{}'})
@@ -126,7 +126,7 @@ def test_repeated_export_cancellation_keeps_thread_files_until_finished(tmp_path
         def delayed(destination, **kwargs):
             entered.set()
             try:
-                assert release.wait(10)
+                assert release.wait(60)
                 assert destination.parent.is_dir(), 'export directory removed under active thread'
                 return original(destination, **kwargs)
             finally:

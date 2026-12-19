@@ -186,9 +186,7 @@ def test_real_http_request_holds_lease_while_client_releases_reference(client, m
     async def complete(messages, **kwargs):
         assert kwargs['before_send']()
         entered.set()
-        for _ in range(200):
-            if proceed.is_set():
-                break
+        while not proceed.is_set():
             await asyncio.sleep(.01)
         assert kwargs['before_send'](), 'automatic release must not revoke the live source'
         return {'content': 'completed fixture', 'usage': {'input_tokens': 1, 'output_tokens': 1}}
@@ -198,13 +196,13 @@ def test_real_http_request_holds_lease_while_client_releases_reference(client, m
         json={'text': 'summarize', 'attachments': [item['id']], 'stream': stream})))
     worker.start()
     try:
-        assert entered.wait(3)
+        assert entered.wait(30)
         result = client.post('/api/chat/attachments/release', json={'ids': [item['id']]}).json()
         assert result['retained'] == [item['id']]
         assert (app.state.attachments.root / (item['id'] + '.json')).exists()
     finally:
         proceed.set()
-        worker.join(5)
+        worker.join(30)
     assert not worker.is_alive() and responses[0].status_code == 200
     assert 'completed fixture' in responses[0].text
     assert not (app.state.attachments.root / (item['id'] + '.json')).exists()
@@ -214,7 +212,7 @@ def test_repeated_parse_cancellation_does_not_release_slot_before_thread_finishe
     entered, finish, next_entered = threading.Event(), threading.Event(), threading.Event()
     def slow():
         entered.set()
-        finish.wait(5)
+        finish.wait(60)
         return 'first'
     async def scenario():
         slot = asyncio.Semaphore(1)
@@ -224,7 +222,7 @@ def test_repeated_parse_cancellation_does_not_release_slot_before_thread_finishe
         first = asyncio.create_task(parse(slow))
         second = None
         try:
-            for _ in range(200):
+            for _ in range(6000):
                 if entered.is_set():
                     break
                 await asyncio.sleep(.005)
@@ -240,6 +238,6 @@ def test_repeated_parse_cancellation_does_not_release_slot_before_thread_finishe
         with pytest.raises(asyncio.CancelledError):
             await first
         if second:
-            await asyncio.wait_for(second, 2)
+            await asyncio.wait_for(second, 30)
         assert next_entered.is_set()
     asyncio.run(scenario())

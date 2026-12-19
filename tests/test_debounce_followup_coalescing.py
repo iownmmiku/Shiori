@@ -13,7 +13,7 @@ async def test_multiple_mentions_waiting_for_active_reply_form_one_followup(setu
     chat.blocker = asyncio.Event()
     try:
         await send(flow, '第一个问题')
-        await asyncio.wait_for(chat.entered.wait(), 1)
+        await asyncio.wait_for(chat.entered.wait(), 30)
         await send(flow, '第二个问题')
         await asyncio.sleep(.14)  # Its timer expires while the first answer is busy.
         await send(flow, '再补充一点')
@@ -110,7 +110,7 @@ async def test_waiting_followup_still_honors_stop_and_member_isolation(setup):
     chat.blocker = asyncio.Event()
     try:
         await send(flow, '原始问题', user='303')
-        await asyncio.wait_for(chat.entered.wait(), 1)
+        await asyncio.wait_for(chat.entered.wait(), 30)
         await send(flow, '不要漏掉我的补充', user='303')
         await asyncio.sleep(.14)
         await send(flow, '别人自己的问题', user='404')

@@ -44,7 +44,7 @@ def tray(icon, **kwargs):
 
 
 def wait_for(predicate):
-    deadline = time.monotonic() + 1
+    deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         if predicate():
             return
