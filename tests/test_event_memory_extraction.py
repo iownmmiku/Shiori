@@ -1,4 +1,4 @@
-"""Episodes preserve a sourced event without widening ownership or time claims."""
+"""Validate episodes independently without widening ownership or time claims."""
 from copy import deepcopy
 import json
 from types import SimpleNamespace
@@ -119,9 +119,51 @@ async def test_two_atomic_facts_and_two_distinct_episodes_fit_one_batch(runtime)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('case', ['three-events', 'three-facts', 'five-total', 'non-event-episode',
-    'unknown-episode-field', 'participant-identity', 'long-narrative', 'empty-narrative', 'assistant-source', 'foreign-source'])
-async def test_invalid_episode_batch_writes_nothing_and_keeps_source_cursor(runtime, case):
+@pytest.mark.parametrize('count,kind', [(3, 'event'), (3, 'fact'), (5, 'event')])
+async def test_keep_top_two_in_model_order(runtime, count, kind):
+    env = runtime
+    env.store.add_message('web:default', 'owner', 'user', '我去过天文馆和海边。')
+    def answer(records):
+        return [{'kind': kind, 'content': ['用户参观天文馆', '用户登山', '用户在海边看日落', '用户跑步', '用户看电影'][i], 'source_ids': [records[0]['id']],
+                 'confidence': score} for i, score in enumerate([.85, .85, .95, .8, .8][:count])]
+    env.model.answer = answer
+    seen = []
+    ingest = env.chat.memory.ingest_candidates
+    def capture(items, **kwargs):
+        seen.extend(item['content'] for item in items)
+        return ingest(items, **kwargs)
+    env.chat.memory.ingest_candidates = capture
+    result = await env.chat._extract('web:default', 'owner')
+    assert seen == ['用户参观天文馆', '用户在海边看日落']
+    assert result['outcome']['rejected_reasons'] == {'group_limit': count - 2}
+    assert result['outcome']['cursor_advanced'] and result['outcome']['inserted'] == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('kind', ['event', 'fact', 'preference'])
+@pytest.mark.parametrize('mixed', [False, True])
+async def test_repair_extra_episode_fields(runtime, kind, mixed):
+    env = runtime
+    env.store.add_message('web:default', 'owner', 'user', '我喜欢蓝莓，参观过天文馆。')
+    env.model.answer = lambda records: [event(records, kind=kind, content='用户喜欢蓝莓',
+        episode=episode(event_time_known=True))] + ([{'kind': 'fact', 'content': '用户每周跑步',
+        'source_ids': [records[0]['id']], 'confidence': .9}] if mixed else [])
+    result = await env.chat._extract('web:default', 'owner')
+    assert result['outcome']['rejected_candidates'] == 0 and result['outcome']['cursor_advanced']
+    saved = env.store.list_memories('web:default')
+    assert len(saved) == 1 + int(mixed)
+    item = next(m for m in saved if m['content'] != '用户每周跑步')
+    if kind == 'event':
+        assert item['episode'] == episode()
+    else:
+        assert 'episode' not in item and item['content'] == '用户喜欢蓝莓'
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('mixed', [False, True])
+@pytest.mark.parametrize('case', ['non-event-episode', 'participant-identity', 'long-narrative',
+                                  'empty-narrative', 'assistant-source', 'foreign-source'])
+async def test_invalid_episode_only_blocks_an_all_invalid_batch(runtime, case, mixed):
     env = runtime
     original = env.store.add_message('web:default', 'owner', 'user', '我参观过天文馆。')
     assistant = env.store.add_message('web:default', 'assistant', 'assistant', '助手生成内容')
@@ -129,16 +171,8 @@ async def test_invalid_episode_batch_writes_nothing_and_keeps_source_cursor(runt
     def answer(records):
         first = event(records)
         bad = event(records)
-        if case == 'three-events':
-            return [first, bad, event(records)]
-        if case == 'three-facts':
-            return [{'kind': 'fact', 'content': str(index), 'source_ids': [original['id']], 'confidence': .9} for index in range(3)]
-        if case == 'five-total':
-            return [event(records) for _ in range(5)]
         if case == 'non-event-episode':
             bad['kind'] = 'fact'
-        elif case == 'unknown-episode-field':
-            bad['episode']['event_time_known'] = True
         elif case == 'participant-identity':
             bad['episode']['participants'] = [{'user_id': 'invented', 'name': '小王'}]
         elif case == 'long-narrative':
@@ -149,10 +183,16 @@ async def test_invalid_episode_batch_writes_nothing_and_keeps_source_cursor(runt
             bad['source_ids'] = [assistant['id']]
         elif case == 'foreign-source':
             bad['source_ids'] = [foreign['id']]
-        return [first, bad]
+        return [first, bad] if mixed else [bad]
     env.model.answer = answer
     result = await env.chat._extract('web:default', 'owner')
+    if mixed:
+        assert result['outcome']['rejected_candidates'] == 1
+        assert [m['episode'] for m in env.store.list_memories('web:default')] == [episode()]
+        assert env.chat.memory_lifecycle.pending('web:default', 'owner') == []
+        return
     assert result['skipped'] and env.store.list_memories('web:default') == []
+    assert not env.chat.memory_lifecycle.ready('web:default', 'owner')
     assert [row['id'] for row in env.chat.memory_lifecycle.pending('web:default', 'owner')] == [original['id']]
 
 

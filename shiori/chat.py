@@ -2440,12 +2440,13 @@ class ChatService:
             return await self._extract_candidates(scope_id, user_id,automatic=automatic)
 
     async def _extract_candidates(self, scope_id, user_id, *, automatic=False):
-        from .memory_events import normalize_episode, episode_content
+        from .memory_events import EPISODE_LIMITS, normalize_episode, episode_content
         created = []
         claimed = False
         write_outcome = {}
         stats = {'status': 'preparing', 'stage': 'prepare', 'input_sources': 0,
                  'model_candidates': None, 'validated_candidates': 0, 'eligible_candidates': 0,
+                 'rejected_candidates': 0, 'rejected_reasons': {},
                  'low_confidence': 0, 'normalized_property_nulls': 0, 'inserted': 0,
                  'deduplicated': 0, 'source_filtered': 0, 'auto_approved': 0,
                  'pending_candidates': None, 'cursor_advanced': False, 'write_status': 'not_started'}
@@ -2528,45 +2529,73 @@ class ChatService:
                 stats['status'] = 'discarded'
                 return {'skipped': True, 'message': '整理期间来源、记忆或权限发生变更，候选已丢弃'}
             stats['model_candidates'] = len(candidates)
-            if len(candidates) > 4:
+            if len(candidates) > 8:
                 raise ValueError('记忆整理候选超过本轮上限，进度保留')
+
+            def reject(reason):
+                stats['rejected_candidates'] += 1
+                reasons = stats['rejected_reasons']
+                reasons[reason] = reasons.get(reason, 0) + 1
+
             validated = []
+            first_error = None
             for x in candidates:
-                if not isinstance(x, dict) or x.get('kind') not in ('fact', 'preference', 'event'):
-                    raise ValueError('记忆整理候选结构无效，进度保留')
-                content, sources, confidence = x.get('content'), x.get('source_ids'), x.get('confidence')
-                episode = None
-                if 'episode' in x:
-                    if x['kind'] != 'event':
-                        raise ValueError('只有事件记忆可以包含episode，进度保留')
-                    episode = normalize_episode(x['episode'])
-                    content = episode_content(episode)
-                elif not isinstance(content, str) or not content.strip() or len(content.strip()) > 1000:
-                    raise ValueError('记忆整理候选正文无效，进度保留')
-                if (not isinstance(sources, list) or not sources or len(sources) > len(records)
-                        or any(not isinstance(key, str) for key in sources) or not set(sources) <= allowed_ids):
-                    raise ValueError('记忆整理候选来源无效，进度保留')
-                # Strict numeric bounds also reject NaN/infinity, booleans and
-                # numeric strings. Validate the entire batch before writing it.
-                if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
-                    raise ValueError('记忆整理候选置信度无效，进度保留')
-                property_name = x.get('property')
-                if property_name is None:
-                    if 'property' in x:
-                        stats['normalized_property_nulls'] += 1
-                    property_name = ''
-                elif not isinstance(property_name, str) or len(property_name.strip()) > 160:
-                    stats['failure_field'] = 'property'
-                    raise ValueError('记忆整理候选property须为空或最多160字的字符串，进度保留')
-                # Only fields in the model's candidate contract may cross the
-                # boundary. Ownership, approval and pins are local; importance
-                # is a bounded hint (memory_quality) and never reaches a pin.
-                validated.append({'kind': x['kind'], 'property': property_name.strip(),
-                                  'content': content.strip(), 'source_ids': list(dict.fromkeys(sources)),
-                                  'confidence': float(confidence), **memory_hints(x),
-                                  **({'episode': episode} if episode is not None else {})})
-            if sum(item['kind'] == 'event' for item in validated) > 2 or sum(item['kind'] != 'event' for item in validated) > 2:
-                raise ValueError('每轮最多2条事实/偏好和2条事件，进度保留')
+                field = 'structure'
+                try:
+                    if not isinstance(x, dict) or x.get('kind') not in ('fact', 'preference', 'event'):
+                        raise ValueError('记忆整理候选结构无效，进度保留')
+                    content, sources, confidence = x.get('content'), x.get('source_ids'), x.get('confidence')
+                    episode = None
+                    if x['kind'] == 'event' and 'episode' in x:
+                        field = 'episode'
+                        raw = x['episode']
+                        if isinstance(raw, dict):
+                            raw = {k: v for k, v in raw.items() if k in EPISODE_LIMITS or k == 'participants'}
+                        episode = normalize_episode(raw)
+                        content = episode_content(episode)
+                    elif not isinstance(content, str) or not content.strip() or len(content.strip()) > 1000:
+                        field = 'content'
+                        raise ValueError('记忆整理候选正文无效，进度保留')
+                    if (not isinstance(sources, list) or not sources or len(sources) > len(records)
+                            or any(not isinstance(key, str) for key in sources) or not set(sources) <= allowed_ids):
+                        field = 'source_ids'
+                        raise ValueError('记忆整理候选来源无效，进度保留')
+                    # Reject NaN, infinity, booleans and numeric strings.
+                    if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+                        field = 'confidence'
+                        raise ValueError('记忆整理候选置信度无效，进度保留')
+                    property_name = x.get('property')
+                    if property_name is None:
+                        if 'property' in x:
+                            stats['normalized_property_nulls'] += 1
+                        property_name = ''
+                    elif not isinstance(property_name, str) or len(property_name.strip()) > 160:
+                        field = 'property'
+                        raise ValueError('记忆整理候选property须为空或最多160字的字符串，进度保留')
+                    # Only fields in the model's candidate contract may cross the
+                    # boundary. Ownership, approval and pins are local; importance
+                    # is a bounded hint (memory_quality) and never reaches a pin.
+                    validated.append({'kind': x['kind'], 'property': property_name.strip(),
+                                      'content': content.strip(), 'source_ids': list(dict.fromkeys(sources)),
+                                      'confidence': float(confidence), **memory_hints(x),
+                                      **({'episode': episode} if episode is not None else {})})
+                except ValueError as exc:
+                    reject(field)
+                    if first_error is None:
+                        first_error, first_field = exc, field
+            if first_error is not None and not validated:
+                stats['failure_field'] = first_field
+                raise first_error
+
+            # Stable ranking breaks ties in model order. Restore that order before ingestion.
+            keep = []
+            for is_event in (False, True):
+                group = [i for i, item in enumerate(validated) if (item['kind'] == 'event') == is_event]
+                group.sort(key=lambda i: validated[i]['confidence'], reverse=True)
+                keep.extend(group[:2])
+                for _ in group[2:]:
+                    reject('group_limit')
+            validated = [validated[i] for i in sorted(keep)]
             stats['validated_candidates'] = len(validated)
             eligible = []
             for x in validated:

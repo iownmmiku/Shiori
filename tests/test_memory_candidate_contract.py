@@ -1,4 +1,4 @@
-"""Model-only candidate normalization and transaction-backed outcome receipts."""
+"""Per-candidate validation, model-only repairs and transaction-backed outcome receipts."""
 from copy import deepcopy
 import asyncio
 import json
@@ -10,6 +10,7 @@ import pytest
 from shiori.chat import ChatService
 from shiori.db import Store
 from shiori.settings import DEFAULTS
+from shiori.runtime_logs import summary
 
 
 @pytest.fixture
@@ -75,15 +76,21 @@ async def test_optional_property_contract_accepts_empty_and_null(runtime, proper
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('property_value', [False, True, 3, .5, [], {}, 'x' * 161])
-async def test_bad_property_still_rejects_the_entire_batch(runtime, property_value):
+@pytest.mark.parametrize('mixed', [False, True])
+async def test_bad_property_rejects_only_its_candidate(runtime, property_value, mixed):
     e = runtime
-    e.model.answer = lambda records: [candidate(records), {**candidate(records), 'property': property_value}]
-    assert (await e.chat._extract('web:default', 'owner'))['skipped']
-    assert e.store.list_memories('web:default') == []
-    assert len(e.chat.memory_lifecycle.pending('web:default', 'owner')) == 4
+    e.model.answer = lambda records: ([candidate(records)] if mixed else []) + [
+        {**candidate(records), 'content': '不应保存', 'property': property_value}]
+    assert (await e.chat._extract('web:default', 'owner'))['skipped'] is not mixed
+    assert [m['content'] for m in e.store.list_memories('web:default')] == (['用户喜欢蓝莓'] if mixed else [])
+    assert len(e.chat.memory_lifecycle.pending('web:default', 'owner')) == (0 if mixed else 4)
+    assert e.chat.memory_lifecycle.ready('web:default', 'owner') == mixed
     details = report(e)
-    assert details['status'] == 'failed' and details['failure_field'] == 'property'
-    assert details['inserted'] == 0 and not details['cursor_advanced']
+    assert details['rejected_reasons'] == {'property': 1}
+    assert '丢弃 1 条' in summary('memory_extract_result', details)
+    assert details['status'] == ('completed' if mixed else 'failed')
+    assert details.get('failure_field') == (None if mixed else 'property')
+    assert details['inserted'] == int(mixed) and details['cursor_advanced'] is mixed
     assert e.store._conn.execute("SELECT COUNT(*) FROM events WHERE kind='memory_extract_attempt'").fetchone()[0] == 1
 
 
@@ -182,13 +189,18 @@ async def test_diagnostic_failure_cannot_change_a_successful_extraction(runtime)
 
 
 @pytest.mark.anyio
-async def test_low_confidence_does_not_hide_an_invalid_optional_field(runtime):
+@pytest.mark.parametrize('mixed', [False, True])
+async def test_low_confidence_does_not_hide_an_invalid_optional_field(runtime, mixed):
     e = runtime
-    e.model.answer = lambda records: [{**candidate(records), 'confidence': .2, 'property': {'invalid': 'type'}}]
-    assert (await e.chat._extract('web:default', 'owner'))['skipped']
-    assert len(e.chat.memory_lifecycle.pending('web:default', 'owner')) == 4
+    e.model.answer = lambda records: ([candidate(records)] if mixed else []) + [
+        {**candidate(records), 'confidence': .2, 'property': {'invalid': 'type'}}]
+    assert (await e.chat._extract('web:default', 'owner'))['skipped'] is not mixed
+    assert len(e.chat.memory_lifecycle.pending('web:default', 'owner')) == (0 if mixed else 4)
+    assert e.chat.memory_lifecycle.ready('web:default', 'owner') == mixed
+    assert len(e.store.list_memories('web:default')) == int(mixed)
     details = report(e)
-    assert details['failure_field'] == 'property' and details['low_confidence'] == 0
+    assert details.get('failure_field') == (None if mixed else 'property') and details['low_confidence'] == 0
+    assert details['rejected_reasons'] == {'property': 1}
 
 
 @pytest.mark.anyio

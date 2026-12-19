@@ -1,4 +1,4 @@
-"""Malformed model batches must not consume the durable source cursor."""
+"""Only wholly invalid nonempty batches retain the source cursor after validation."""
 from copy import deepcopy
 import asyncio
 import json
@@ -72,19 +72,22 @@ def candidate(records):
     lambda item: item.update(confidence=1.01), lambda item: item.update(confidence=float('nan')),
     lambda item: item.update(confidence=float('inf')), lambda item: item.update(confidence=float('-inf')),
 ])
-async def test_invalid_nonempty_batch_retains_all_sources_and_backoff(runtime, change):
+@pytest.mark.parametrize('mixed', [False, True])
+async def test_invalid_candidates_only_block_an_all_invalid_batch(runtime, change, mixed):
     env = runtime
     def answer(records):
         valid = candidate(records)
-        invalid = candidate(records)
+        invalid = {**candidate(records), 'content': '不应保存'}
         change(invalid)
-        return [valid, invalid]
+        return [valid, invalid] if mixed else [invalid]
     env.model.answer = answer
     result = await env.chat._extract('web:default', 'owner')
-    assert result['skipped'] is True
-    assert env.store.list_memories('web:default') == [], 'No valid prefix may be committed'
-    assert [row['id'] for row in MemoryLifecycle(env.chat).pending('web:default', 'owner')] == [row['id'] for row in env.records]
-    assert not env.chat.memory_lifecycle.ready('web:default', 'owner')
+    assert result['skipped'] is not mixed
+    assert [m['content'] for m in env.store.list_memories('web:default')] == (['用户喜欢蓝莓'] if mixed else [])
+    assert [row['id'] for row in MemoryLifecycle(env.chat).pending('web:default', 'owner')] == ([] if mixed else [row['id'] for row in env.records])
+    assert env.chat.memory_lifecycle.ready('web:default', 'owner') == mixed
+    details = next(x['details'] for x in env.store.list_events(50) if x['kind'] == 'memory_extract_result')
+    assert details['rejected_candidates'] == sum(details['rejected_reasons'].values()) == 1
     assert env.model.calls == 1
     with env.store._lock:
         claims = env.store._conn.execute("SELECT COUNT(*) FROM events WHERE kind='memory_extract_attempt'").fetchone()[0]
@@ -112,19 +115,37 @@ async def test_a_second_json_value_still_keeps_every_source(runtime):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('case', ['foreign-source', 'non-object', 'too-many'])
-async def test_wrong_member_or_batch_shape_cannot_advance_sources(runtime, case):
+@pytest.mark.parametrize('case', ['foreign-source', 'mixed-source', 'non-object'])
+@pytest.mark.parametrize('mixed', [False, True])
+async def test_bad_source_or_shape_is_isolated(runtime, case, mixed):
     env = runtime
     def answer(records):
-        if case == 'foreign-source':
-            return [{**candidate(records), 'source_ids': [env.other['id']]}]
-        if case == 'non-object':
-            return [candidate(records), 'unexpected candidate']
-        return [candidate(records) for _ in range(4)]
+        sources = [env.other['id']]
+        if case == 'mixed-source':
+            sources.append(records[0]['id'])
+        bad = 'unexpected candidate' if case == 'non-object' else {**candidate(records), 'source_ids': sources}
+        return [candidate(records), bad] if mixed else [bad]
     env.model.answer = answer
-    assert (await env.chat._extract('web:default', 'owner'))['skipped'] is True
-    assert env.store.list_memories('web:default') == []
-    assert len(env.chat.memory_lifecycle.pending('web:default', 'owner')) == 4
+    result = await env.chat._extract('web:default', 'owner')
+    assert result['skipped'] is not mixed
+    assert [m['source_ids'] for m in env.store.list_memories('web:default')] == ([[env.records[0]['id']]] if mixed else [])
+    assert len(env.chat.memory_lifecycle.pending('web:default', 'owner')) == (0 if mixed else 4)
+    assert env.chat.memory_lifecycle.ready('web:default', 'owner') == mixed
+    if mixed:
+        assert result['outcome']['rejected_candidates'] == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('count', [4, 8, 9])
+async def test_batch_limit_before_group_selection(runtime, count):
+    env = runtime
+    env.model.answer = lambda records: [candidate(records) for _ in range(count)]
+    result = await env.chat._extract('web:default', 'owner')
+    assert result['skipped'] == (count > 8)
+    assert len(env.store.list_memories('web:default')) == (0 if count > 8 else 1)
+    assert len(env.chat.memory_lifecycle.pending('web:default', 'owner')) == (4 if count > 8 else 0)
+    if count <= 8:
+        assert result['outcome']['rejected_reasons'] == {'group_limit': count - 2}
 
 
 @pytest.mark.anyio

@@ -132,7 +132,8 @@ def summary(kind, details):
         parts += [str(d.get('status') or ''), '生成 ' + _ms(timings.get('total_ms')) if timings.get('total_ms') else '']
     elif kind == 'memory_extract_result':
         parts += [str(d.get('status') or ''), f"来源 {d.get('input_sources')} 条" if d.get('input_sources') is not None else '',
-                  f"新增 {d.get('inserted')} 条" if d.get('inserted') else '']
+                  f"新增 {d.get('inserted')} 条" if d.get('inserted') else '',
+                  f"丢弃 {d.get('rejected_candidates')} 条" if d.get('rejected_candidates') else '']
     elif kind == 'knowledge_exploration':
         parts += [str(d.get('interest') or ''), '搜索 ' + '；'.join(str(item.get('query')) for item in d.get('searches') or []) if d.get('searches') else '',
                   f"新增 {d.get('created')}" if d.get('created') else '', f"过滤 {d.get('filtered')}" if d.get('filtered') else '']
