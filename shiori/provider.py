@@ -21,7 +21,7 @@ from .settings import (resolve_model, MAX_OUTPUT_TOKENS, CUSTOM_PARAM_RESERVED,
                        CUSTOM_PARAM_MAX_ABS, CUSTOM_PARAM_MAX_STRING, CUSTOM_PARAM_MAX_JSON,
                        CUSTOM_PARAM_MAX_COUNT, custom_param_value)
 from .timezones import day_bounds, refresh_dispatch_time
-from .model_stream import (receive_chat, ModelStreamError, IncompleteModelStreamError, UpstreamStreamError,
+from .model_stream import (receive_chat, StreamStalledError, ModelStreamError, IncompleteModelStreamError, UpstreamStreamError,
                            usage_token_count, preserve_completed_body)
 from .chat_preview import emit_preview, preview_active
 from .timing import add_duration, first_token
@@ -47,6 +47,7 @@ class ProviderContentFilterError(ProviderError):
 
 
 FIRST_TOKEN_DEFAULT_SECONDS = 90
+FALLBACK_RESERVE_SECONDS = 60
 
 
 # Only explicit provider codes or a statement of a block can exclude chat history.
@@ -242,6 +243,13 @@ def model_trace_snapshot(state):
             'timings_ms': {key: round(value * 1000, 1) for key, value in durations.items()}}
 
 
+def _uncertain_fallback(cfg, purpose, messages):
+    # Never repeat a tool continuation or an executing computer task after
+    # an unknown result. Initial text generation can opt into extra cost.
+    return bool(cfg.get('timeout_fallback', False)) and purpose in ('chat', 'planner', 'summary') and not any(
+        message.get('role') == 'tool' or message.get('tool_calls') for message in messages)
+
+
 def _request_termination(error):
     if isinstance(error, asyncio.CancelledError):
         state = _request_trace.get()
@@ -252,7 +260,7 @@ def _request_termination(error):
         expired = guard.expired() if guard is not None else deadline is not None and asyncio.get_running_loop().time() >= deadline
         return 'planner_deadline' if expired else 'cancelled'
     if isinstance(error, ProviderTimeoutError):
-        return 'provider_timeout'
+        return 'stream_stalled' if isinstance(error.__cause__, StreamStalledError) else 'provider_timeout'
     if isinstance(error, ProviderStreamError):
         return 'stream_incomplete'
     if isinstance(error, ProviderConnectionError):
@@ -742,13 +750,16 @@ class Provider:
             return saved if record is not None else None
 
     async def complete(self, messages, *, tools=None, config=None, purpose='chat', scope_id='web:default', max_tokens=None, before_send=None):
+        started = asyncio.get_running_loop().time()
         primary = dict(config) if config is not None else self.resolve(purpose, scope_id)
         seconds = primary.get('total_timeout_seconds', 300)
         if type(seconds) is not int or not 5 <= seconds <= 1800:
             raise ProviderError('模型总等待时限须为5—1800秒的整数')
+        reserve_at = started + seconds - min(FALLBACK_RESERVE_SECONDS, seconds * .3)
         try:
-            async with asyncio.timeout(seconds):
-                result = await self._complete_candidates(messages, tools=tools, config=config, purpose=purpose,
+            async with asyncio.timeout_at(started + seconds):
+                result = await self._complete_candidates(messages, reserve_at=reserve_at,
+                                                         tools=tools, config=config, purpose=purpose,
                                                          scope_id=scope_id, max_tokens=max_tokens, before_send=before_send)
         except TimeoutError as exc:
             if purpose == 'chat': emit_preview('reset')
@@ -773,7 +784,7 @@ class Provider:
         except Exception:
             pass  # Reporting can never change the outcome of a model call.
 
-    async def _complete_candidates(self, messages, *, tools=None, config=None, purpose='chat', scope_id='web:default', max_tokens=None, before_send=None):
+    async def _complete_candidates(self, messages, *, reserve_at=None, tools=None, config=None, purpose='chat', scope_id='web:default', max_tokens=None, before_send=None):
         if max_tokens is not None and (isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= MAX_OUTPUT_TOKENS):
             raise ProviderError(f'max_tokens 须为 1—{MAX_OUTPUT_TOKENS} 的整数')
         primary = dict(config) if config is not None else self.resolve(purpose, scope_id)
@@ -817,18 +828,30 @@ class Provider:
                     return False
                 return self._same_model(candidate, current)
             try:
-                async with self._provider_slot(candidate, purpose):
-                    self._check_send(guard)
-                    result = await self._complete(messages, tools=tools if candidate.get('tools', True) else None,
-                                                  config=candidate, purpose=purpose, scope_id=scope_id, max_tokens=max_tokens, before_send=guard)
-                    # An in-flight response may arrive after its connection,
-                    # selected session model, or initiating authority changed.
-                    # Usage has already been settled by _complete; keep that
-                    # receipt, but never expose stale tool calls for execution.
-                    try:
+                deadline = None
+                if (reserve_at is not None and reserve_at > asyncio.get_running_loop().time()
+                        and _uncertain_fallback(candidate, purpose, messages)
+                        and any((not image_request or later.get('vision'))
+                                and self._health.get(later['id'], {}).get('until', 0) <= time.monotonic()
+                                for later in candidates[index + 1:])):
+                    deadline = reserve_at
+                try:
+                    async with asyncio.timeout_at(deadline) as watch, self._provider_slot(candidate, purpose):
                         self._check_send(guard)
-                    except ProviderError as exc:
-                        raise _local_veto('模型响应已收到，但来源、权限或模型配置已变化，未继续使用其结果。') from exc
+                        result = await self._complete(messages, tools=tools if candidate.get('tools', True) else None,
+                                                      config=candidate, purpose=purpose, scope_id=scope_id, max_tokens=max_tokens, before_send=guard)
+                        # An in-flight response may arrive after its connection,
+                        # selected session model, or initiating authority changed.
+                        # Usage has already been settled by _complete; keep that
+                        # receipt, but never expose stale tool calls for execution.
+                        try:
+                            self._check_send(guard)
+                        except ProviderError as exc:
+                            raise _local_veto('模型响应已收到，但来源、权限或模型配置已变化，未继续使用其结果。') from exc
+                except TimeoutError as exc:
+                    if not watch.expired():
+                        raise
+                    raise ProviderTimeoutError('模型等待超时，已为备用模型预留时间。', retryable=True) from exc
             except ProviderError as exc:
                 state['last_error'] = str(exc)
                 if config is None:
@@ -971,10 +994,7 @@ class Provider:
                 previewed = True
                 emit_preview(kind, text)
         connect_failures = transient_failures = format_fallbacks = 0
-        # Never repeat a tool continuation or an executing computer task after
-        # an unknown result. Initial text generation can opt into extra cost.
-        uncertain_fallback = bool(cfg.get('timeout_fallback', False)) and purpose in ('chat', 'planner', 'summary') and not any(
-            message.get('role') == 'tool' or message.get('tool_calls') for message in messages)
+        uncertain_fallback = _uncertain_fallback(cfg, purpose, messages)
         first_token_seconds = cfg.get('first_token_timeout_seconds', 90)
         if cfg.get('timeout_fallback') and not uncertain_fallback:
             # A short first-token wait on an entry that moves to the backup model is meant for live
@@ -994,6 +1014,7 @@ class Provider:
                         mark_model_stage('dispatch', request_id=self._reservations.get(reservation, {}).get('request_id'))
                         if payload.get('stream'):
                             response, ttft_ms = await receive_chat(client, url, payload, headers,
+                                idle_seconds=first_token_seconds if uncertain_fallback else max(first_token_seconds, FIRST_TOKEN_DEFAULT_SECONDS),
                                 first_token_seconds=first_token_seconds, check=lambda: self._check_send(before_send),
                                 on_event=preview if purpose == 'chat' and preview_active() else None)
                         else:

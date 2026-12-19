@@ -40,6 +40,10 @@ def _complete_usage(usage):
         return False
 
 
+class StreamStalledError(httpx.ReadTimeout):
+    pass
+
+
 class ModelStreamError(ValueError):
     pass
 
@@ -131,16 +135,16 @@ async def _response_stream(client, url, payload, headers, *, filtered):
                 raise
 
 
-async def receive_chat(client, url, payload, headers, *, first_token_seconds=90, check=None, on_event=None):
+async def receive_chat(client, url, payload, headers, *, first_token_seconds=90, idle_seconds=None, check=None, on_event=None):
     try:
         async with asyncio.timeout(first_token_seconds) as first_watch:
             return await _receive_chat(client, url, payload, headers, first_token_seconds=first_token_seconds,
-                                       check=check, first_watch=first_watch, on_event=on_event)
+                                       idle_seconds=idle_seconds, check=check, first_watch=first_watch, on_event=on_event)
     except TimeoutError as exc:
         raise httpx.ReadTimeout('模型首个有效内容等待超时') from exc
 
 
-async def _receive_chat(client, url, payload, headers, *, first_token_seconds, check, first_watch, on_event):
+async def _receive_chat(client, url, payload, headers, *, first_token_seconds, check, first_watch, on_event, idle_seconds=None):
     started, first_token_ms = time.monotonic(), None
     content_filtered = False
     async with _response_stream(client, url, payload, headers, filtered=lambda: content_filtered) as response:
@@ -159,8 +163,10 @@ async def _receive_chat(client, url, payload, headers, *, first_token_seconds, c
         content_filtered, filtered_at = False, None
         decoder, buffer, data_lines = codecs.getincrementaldecoder('utf-8-sig')('strict'), b'', []
         processed_bytes = 0
+        idle_deadline = None
 
         def event():
+            nonlocal idle_deadline
             nonlocal finished, done, usage, first_token_ms, events, preview_blocked, finish_reason, content_filtered, filtered_at
             if not data_lines:
                 return
@@ -241,6 +247,10 @@ async def _receive_chat(client, url, payload, headers, *, first_token_seconds, c
                     if meaningful and first_token_ms is None:
                         first_token_ms = round((time.monotonic() - started) * 1000)
                         first_watch.reschedule(None)
+                    if first_token_ms is not None and idle_seconds is not None:
+                        if meaningful or any(isinstance(delta.get(k), str) and delta[k]
+                                             for k in ('reasoning_content', 'reasoning')):
+                            idle_deadline = time.monotonic() + idle_seconds
                     if choice.get('finish_reason') is not None:
                         finished = True
                         finish_reason = choice['finish_reason']
@@ -301,13 +311,26 @@ async def _receive_chat(client, url, payload, headers, *, first_token_seconds, c
                 try:
                     if content_filtered:
                         chunk = await asyncio.wait_for(iterator.__anext__(), FILTER_USAGE_GRACE_SECONDS - (time.monotonic() - filtered_at))
+                    elif first_token_ms is None:
+                        chunk = await asyncio.wait_for(iterator.__anext__(), remaining)
+                    elif idle_deadline is not None:
+                        # Buffered keepalives may never yield to the event loop.
+                        remaining = idle_deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError
+                        async with asyncio.timeout(remaining):
+                            chunk = await iterator.__anext__()
                     else:
-                        chunk = await asyncio.wait_for(iterator.__anext__(), remaining) if first_token_ms is None else await iterator.__anext__()
+                        chunk = await iterator.__anext__()
                 except StopAsyncIteration:
                     break
                 except TimeoutError as exc:
                     if content_filtered:
                         break
+                    if idle_deadline is not None:
+                        if finished:
+                            break
+                        raise StreamStalledError('模型流长时间没有新输出', request=response.request) from exc
                     raise httpx.ReadTimeout('模型首个有效内容等待超时', request=response.request) from exc
                 except httpx.HTTPError:
                     if content_filtered:

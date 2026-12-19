@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from shiori.api import create_app
+from shiori.chat_preview import preview_events
 from shiori.db import Store
 from shiori.model_stream import ModelStreamError, receive_chat
 from shiori.provider import Provider, ProviderError, ProviderTimeoutError, ProviderStreamError, ProviderOutputBudgetError, is_budget_exceeded
@@ -397,6 +398,132 @@ def test_authenticated_remote_session_cannot_write_off_usage(tmp_path):
         finally:
             remote.close()
         assert app.state.store.usage_totals()['tokens']==100
+
+
+class PausingStream(Chunks):
+    async def __aiter__(self):
+        yield self.parts[0]
+        for part in self.parts[1:]:
+            await asyncio.sleep(self.delay)
+            yield part
+
+
+def route_stream(setup_provider, stream, *, fallback=True, total=30, backup=True):
+    provider, settings, store, transport = setup_provider
+    settings.update({'providers': [dict(PROVIDER_DEFAULTS, id=key, model=key, base_url=f'https://{key}.invalid/v1',
+        stream_mode='on', first_token_timeout_seconds=45, total_timeout_seconds=total,
+        timeout_fallback=fallback) for key in ('a', 'b')], 'routing': {'chat': 'a', 'fallback': ['b'] if backup else []}})
+    seen = []
+    def handler(request):
+        seen.append(request.url.host)
+        body = stream if request.url.host == 'a.invalid' else Chunks([sse({'content': '备用回答'}, 'stop')])
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, stream=body)
+    transport(handler)
+    return provider, store, seen
+
+
+@pytest.mark.parametrize('mode', ['keepalive', 'silence', 'disabled', 'continuation', 'finished'])
+def test_idle_stream_fallback_and_missing_trailer(setup_provider, monkeypatch, mode):
+    first = sse({'content': '正文'}, 'stop' if mode == 'finished' else None)
+    noise = b': keepalive\n\n' + sse({}) + sse({'role': 'assistant', 'content': ''}) + b'data: {"choices":[],"usage":{}}\n\n'
+    stream = PausingStream([first] + [noise] * 15, 2 if mode == 'silence' else .08)
+    provider, store, seen = route_stream(setup_provider, stream, fallback=mode != 'disabled')
+    waits = []
+    async def quick(*args, idle_seconds, **kwargs):
+        waits.append(idle_seconds)
+        return await receive_chat(*args, idle_seconds=.45, **kwargs)
+    monkeypatch.setattr('shiori.provider.receive_chat', quick)
+    messages = [{'role': 'tool' if mode == 'continuation' else 'user', 'content': 'hi'}]
+    if mode in ('disabled', 'continuation'):
+        with pytest.raises(ProviderTimeoutError):
+            asyncio.run(provider.complete(messages))
+        assert seen == ['a.invalid'] and waits == [90]
+    else:
+        result = asyncio.run(provider.complete(messages))
+        assert waits[0] == 45
+        if mode == 'finished':
+            assert result['content'] == '正文' and result['usage']['estimated']
+            assert seen == ['a.invalid']
+        else:
+            assert result['content'] == '备用回答' and seen == ['a.invalid', 'b.invalid']
+    usage = store.list_usage()
+    assert stream.closed and len(usage) == len(seen) and not provider._reservations
+    assert [u['termination_reason'] for u in usage if u.get('unconfirmed')] == (
+        [] if mode == 'finished' else ['stream_stalled'])
+
+
+@pytest.mark.parametrize('field', ['content', 'reasoning_content', 'reasoning'])
+def test_steady_output_refreshes_idle_deadline(field):
+    stream = PausingStream([sse({'content': '好'})] + [sse({field: '呀'})] * 5 + [sse({}, 'stop')], .16)
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(
+                200, headers={'content-type': 'text/event-stream'}, stream=stream))) as client:
+            response, _ = await receive_chat(client, 'https://fixture.invalid/v1', {}, {}, idle_seconds=.55)
+            assert response.json()['choices'][0]['message']['content'] == ('好呀呀呀呀呀' if field == 'content' else '好')
+    asyncio.run(scenario())
+
+
+def test_tool_argument_fragments_refresh_idle_deadline():
+    def fragment(text):
+        return sse({'tool_calls': [{'index': 0, 'function': {'arguments': text}}]})
+    first = sse({'tool_calls': [{'index': 0, 'id': 'one', 'function': {'name': 'calculate'}}]})
+    stream = PausingStream([first, fragment('{'), fragment('"x"'), fragment(':'), fragment('1'),
+                            fragment('}'), sse({}, 'tool_calls')], .16)
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(
+                200, headers={'content-type': 'text/event-stream'}, stream=stream))) as client:
+            response, _ = await receive_chat(client, 'https://fixture.invalid/v1', {}, {}, idle_seconds=.55)
+            calls = response.json()['choices'][0]['message']['tool_calls']
+            assert calls[0]['function']['arguments'] == '{"x":1}'
+    asyncio.run(scenario())
+
+
+def test_outer_cancel_does_not_dispatch_backup(setup_provider):
+    entered = asyncio.Event()
+    class Waiting(Chunks):
+        async def __aiter__(self):
+            yield sse({'content': '慢'})
+            entered.set()
+            await asyncio.Event().wait()
+    stream = Waiting([])
+    provider, store, seen = route_stream(setup_provider, stream)
+    async def scenario():
+        task = asyncio.create_task(provider.complete([{'role': 'user', 'content': 'hi'}]))
+        await asyncio.wait_for(entered.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    asyncio.run(scenario())
+    assert stream.closed and seen == ['a.invalid'] and not provider._reservations
+    assert [u['termination_reason'] for u in store.list_usage()] == ['cancelled']
+
+
+@pytest.mark.parametrize('backup', ['available', 'absent', 'paused', 'no-vision'])
+def test_steady_trickle_reserves_time_only_for_usable_backup(setup_provider, backup):
+    stream = PausingStream([sse({'content': '慢'})] * 70, .12)
+    provider, store, seen = route_stream(setup_provider, stream, total=5, backup=backup != 'absent')
+    messages = [{'role': 'user', 'content': 'hi'}]
+    if backup == 'paused':
+        provider._health['b'] = {'until': float('inf')}
+    if backup == 'no-vision':
+        providers = provider.settings.get()['providers']
+        for entry in providers:
+            entry['vision'] = entry['id'] == 'a'
+        provider.settings.update({'providers': providers})
+        messages = [{'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': 'https://fixture.invalid/pic'}}]}]
+    if backup == 'available':
+        events = []
+        with preview_events(lambda kind, text: events.append((kind, text))):
+            assert asyncio.run(provider.complete(messages))['content'] == '备用回答'
+        assert ('reset', '') in events[events.index(('delta', '慢')) + 1:events.index(('delta', '备用回答'))]
+        assert seen == ['a.invalid', 'b.invalid']
+    else:
+        with pytest.raises(ProviderTimeoutError, match='总等待时限'):
+            asyncio.run(provider.complete(messages))
+        assert seen == ['a.invalid']
+    assert stream.closed and not provider._reservations and provider._global_gate.active == 0
+    usage = store.list_usage()
+    assert len(usage) == len(seen) and sum(bool(u.get('unconfirmed')) for u in usage) == 1
 
 
 def test_total_model_deadline_cleans_up_unknown_request(setup_provider):
