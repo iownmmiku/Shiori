@@ -1,0 +1,39 @@
+{
+  "id": "react",
+  "name": "贴表情",
+  "version": "1.0.0",
+  "author": "Shiori",
+  "description": "在 QQ 群里，她看完一条消息决定不说话时，可以只给它贴一个表情。由回复判断（Planner）顺带决定，不多调用模型。只有通过 NapCat 等 OneBot 连接器接入的群可用；“回复判断输出格式”选 json_schema 时不可用。",
+  "entry": "main.py",
+  "default_enabled": false,
+  "config": {
+    "minutes": {
+      "type": "int",
+      "title": "同一个群至少间隔（分钟）",
+      "description": "贴过一次之后，这个群要过这么久才会再贴。",
+      "default": 10,
+      "min": 1,
+      "max": 1440
+    },
+    "chance": {
+      "type": "int",
+      "title": "给她机会的概率（%）",
+      "description": "过了间隔之后，每次判断有这么大的概率让她可以选一个表情；选不选由她看消息决定，多数消息不会贴。",
+      "default": 50,
+      "min": 1,
+      "max": 100
+    },
+    "emojis": {
+      "type": "text",
+      "title": "可以用的表情",
+      "description": "每行一个：名字和表情编号，用空格隔开，最多 24 个。她按名字挑。编号用 QQ 自带表情的编号，或者 emoji 的十进制编码（比如 128077 是 👍）。",
+      "default": "赞 76\n爱心 66\n抱抱 49\n鼓掌 99\n庆祝 320\n加油 315\n笑哭 182\n捂脸 264\n吃瓜 271\ndoge 179\n疑问 32\n惊喜 180\n流汗 27\n无奈 174\n委屈 106\nOK 124"
+    },
+    "chats": {
+      "type": "text",
+      "title": "只在这些群",
+      "description": "每行一个群号，或 qq:group:群号。留空表示所有允许的 QQ 群。",
+      "default": ""
+    }
+  }
+}

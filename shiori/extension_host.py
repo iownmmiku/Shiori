@@ -92,6 +92,15 @@ class Notice:
 
 
 @dataclass(frozen=True)
+class QuietMessage:
+    """A group message she is deciding about, or has decided not to answer."""
+    scope_id: str
+    user_id: str
+    id: str                      # the stored message
+    platform_id: str             # what the platform calls it
+
+
+@dataclass(frozen=True)
 class ToolCall:
     scope_id: str
     user_id: str
@@ -156,6 +165,19 @@ class Record:
     unload: list = field(default_factory=list)
     turn_context: list = field(default_factory=list)
     notices: list = field(default_factory=list)
+    quiet: list = field(default_factory=list)      # (offer, handler) pairs
+
+
+def named_chats(text):
+    """The chats a "only in these chats" setting names, one group number or
+    qq:group:/qq:private: ID each; None when it names none (all chats)."""
+    found = set()
+    for line in re.split(r'[\s,，]+', str(text or '')):
+        if re.fullmatch(r'\d{5,12}', line):
+            found.add(f'qq:group:{line}')
+        elif re.fullmatch(r'qq:(group|private):\d{5,12}', line):
+            found.add(line)
+    return found or None
 
 
 # ---------- manifest ----------
@@ -378,6 +400,18 @@ class ExtensionContext:
         if not callable(function):
             raise ExtensionError('on_notice 须为函数')
         self._record.notices.append(function)
+
+    def on_quiet(self, offer, handler):
+        """Let her do something small instead of answering a group message.
+
+        `offer(message)` (a QuietMessage) is asked while the Planner's request
+        is put together and returns short names to choose from (emoji, say),
+        or None: then the Planner is not asked. When the decision is not to
+        speak and it chose one, `handler(message, name)` (may be async) runs.
+        With several extensions, the first that offers something is used."""
+        if not callable(offer) or not callable(handler):
+            raise ExtensionError('on_quiet 须为两个函数')
+        self._record.quiet.append((offer, handler))
 
     @property
     def qq(self):
@@ -706,6 +740,36 @@ class ExtensionHost:
                     raise
                 except Exception as exc:
                     self._event_error('扩展处理 QQ 通知时出错', exc, extension=record.id, notice=notice.kind)
+
+    def quiet_offer(self, scope_id, message):
+        """(names, handler) an extension lets the Planner choose from for this message, or ((), None)."""
+        metadata = message.get('metadata') or {}
+        if not metadata.get('platform_message_id'):
+            return (), None
+        quiet = QuietMessage(scope_id, str(message.get('user_id') or ''), message['id'], str(metadata['platform_message_id']))
+        for record in list(self.records.values()):
+            for offer, handler in list(record.quiet) if record.loaded else ():
+                try:
+                    names = tuple(dict.fromkeys(name for name in offer(quiet) or () if isinstance(name, str) and 0 < len(name) <= 12
+                                                and not re.search(r'[\s"\\、]', name)))[:24]
+                except Exception as exc:
+                    self._event_error('扩展决定能否回应时出错', exc, extension=record.id)
+                    continue
+                if names:
+                    return names, lambda name, record=record, handler=handler: self._quiet(record, handler, quiet, name)
+        return (), None
+
+    async def _quiet(self, record, handler, message, name):
+        if not record.loaded:
+            return
+        try:
+            result = handler(message, name)
+            if inspect.isawaitable(result):
+                await result
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._event_error('扩展回应消息时出错', exc, extension=record.id)
 
     async def call_tool(self, name, call):
         """Run an extension tool; returns what the model sees."""

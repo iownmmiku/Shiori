@@ -390,6 +390,7 @@ class ChatService:
         self.image_captions = ImageCaptions(self.store, self.settings, self.provider,
                                             resolver=lambda: self._resolve_qq_image_refs)
         self.social.image_captions = self.image_captions
+        self.social.quiet_offer_fn = lambda scope_id, message: self.extensions.quiet_offer(scope_id, message)
         # api.py sets `notify_admins`; routed through here so it survives the engines being rebuilt.
         self.social.notify_admins = lambda text: (getattr(self, 'notify_admins', None) or (lambda _text: False))(text)
         self.social.prescreen.on_result = lambda ok, reason='': (

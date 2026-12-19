@@ -22,11 +22,10 @@ to some chats. The official QQ bot has no pokes.
 from __future__ import annotations
 
 import random
-import re
 import time
 
 from shiori import social
-from shiori.extension_host import ToolResult
+from shiori.extension_host import ToolResult, named_chats as chats
 
 POKE_TEXT = '（戳了戳你）'
 MEMBER_SECONDS = 60.0
@@ -39,17 +38,6 @@ SCHEMA = {'type': 'function', 'function': {
     'name': 'send_poke',
     'description': '戳一戳正在跟你说话的这个人（QQ 的“戳一戳”），会在文字回复之后发出；不要每次都戳。',
     'parameters': {'type': 'object', 'properties': {}}}}
-
-
-def chats(text):
-    """The chats the `chats` setting names; None when it names none (all chats)."""
-    found = set()
-    for line in re.split(r'[\s,，]+', str(text or '')):
-        if re.fullmatch(r'\d{5,12}', line):
-            found.add(f'qq:group:{line}')
-        elif re.fullmatch(r'qq:(group|private):\d{5,12}', line):
-            found.add(line)
-    return found or None
 
 
 def setup(ext):

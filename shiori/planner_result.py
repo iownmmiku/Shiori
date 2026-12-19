@@ -95,9 +95,10 @@ def _escape_inner_quotes(text):
     return ''.join(out)
 
 
-def parse_plan(text, *, message_id, user_id, source_ids=()):
+def parse_plan(text, *, message_id, user_id, source_ids=(), reactions=()):
     """`source_ids` are the messages answered together in this turn (debounced
-    or merged); naming one of them is not a different target."""
+    or merged); naming one of them is not a different target. `reactions` are
+    the names this request allowed for `reaction`; anything else there is none."""
     if not isinstance(text, str):
         raise PlanValidationError('invalid_type')
     if len(text) > MAX_PLAN_CHARS:
@@ -187,6 +188,8 @@ def parse_plan(text, *, message_id, user_id, source_ids=()):
         extra['audience'] = choice['audience']
     if isinstance(choice.get('speaker_intent'), str) and choice['speaker_intent'].strip():
         extra['speaker_intent'] = choice['speaker_intent'].strip()[:200]
+    if isinstance(choice.get('reaction'), str) and choice['reaction'].strip() in reactions:
+        extra['reaction'] = choice['reaction'].strip()
     if corrected:
         # Downstream only ever acts on the current message and speaker.
         extra.update(target_message_id=message_id, target_user_id=user_id, target_corrected=corrected)

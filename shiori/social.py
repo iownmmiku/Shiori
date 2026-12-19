@@ -436,6 +436,7 @@ class SocialEngine:
         self.history_fn = None
         self.history_current_fn = None
         self.history_guard_fn = None
+        self.quiet_offer_fn = None
         self.local_command_fn = None
         self.knowledge_fn = None
         self.knowledge_current_fn = None
@@ -1044,10 +1045,11 @@ class SocialEngine:
         """Decide reply/skip and an intent. A planner never waits or grants tool access."""
         plan_started = time.monotonic()
         scope_id, user_id = scope['id'], str(message.get('user_id', ''))
-        request_trace = None
+        request_trace, quiet = None, {}      # what she may do instead of speaking (extension_host.on_quiet)
         decide = lambda action, reason, confidence=1.0, **extra: self._decision(scope_id, user_id, message, action, reason, confidence,
             planner_ms=round((time.monotonic() - plan_started) * 1000, 1),
-            planner_diagnostics=model_trace_snapshot(request_trace), **extra)
+            planner_diagnostics=model_trace_snapshot(request_trace),
+            **({'reaction': quiet['chosen']} if action == 'skip' and quiet.get('chosen') else {}), **extra)
         if not self._allowed(scope_id):
             return decide('skip', '对话已暂停或不在允许范围')
         cfg = self.settings.get()
@@ -1312,7 +1314,14 @@ class SocialEngine:
                     and (not fresh or time.monotonic() - started <= min(planner_options['max_age_ms'], self._planner_options(current_scope)['max_age_ms']) / 1000)
                     and _value(current_scope, 'activity', 'balanced') == activity
                     and (explicit or private or (not _quiet(current_scope, self.settings) and _value(current_scope, 'activity', 'balanced') != 'quiet')))
-        gate = None
+        gate, reactions, reaction_note = None, (), ''
+        # A strict schema has no room for the extra field.
+        if self.quiet_offer_fn and not private and planner_options.get('structured_output') != 'json_schema':
+            reactions, quiet['run'] = self.quiet_offer_fn(scope_id, message)
+            if reactions:
+                reaction_note = ('另外再加一个字段reaction：如果这轮最后不说话，要不要给最新消息贴一个表情。只能从这些名字里选一个：'
+                                 + '、'.join(reactions) + '。像群里的人看到后随手一点那样，真的好笑、值得赞或需要安慰才选；'
+                                 '多数消息填空字符串，严肃、争执或看不懂的消息一律填空字符串。它不影响action和value。')
         with model_request_trace(deadline=deadline) as request_trace:
             response, stage = None, 'recall'
             mark_model_stage('recall')
@@ -1359,7 +1368,7 @@ class SocialEngine:
                      '只输出JSON对象，按此顺序：audience(bot|member|group|none),speaker_intent(对方的意图),addressed_to_bot(true或false，不能是字符串),'
                      'action(reply|skip),target_message_id(必须最新消息ID),target_user_id(必须当前发言人ID),'
                      'intent(你准备怎么回应，reply时不能为空),reason(简短真实判断理由),needed_info(最多3个字符串),value(0—100整数)。'
-                     '所有字段都要提供，不要输出Markdown、解释或工具调用。' + image_note},
+                     '所有字段都要提供，不要输出Markdown、解释或工具调用。' + image_note + reaction_note},
                     {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False, separators=(',', ':')), '_shiori_clock': 'planner'}]
                     response = await self._call_model(planner_messages,
                         purpose='planner', scope_id=scope_id, max_tokens=PLANNER_MAX_TOKENS, before_send=source_current)
@@ -1371,7 +1380,7 @@ class SocialEngine:
                     try:
                         choice = parse_plan(response.get('content') if isinstance(response, dict) else None,
                                             message_id=message['id'], user_id=user_id,
-                                            source_ids=self._plan_sources(message)['source_ids'])
+                                            source_ids=self._plan_sources(message)['source_ids'], reactions=reactions)
                     except PlanValidationError as exc:
                         fallback = self._format_retry_config(cfg, model)
                         if (exc.code != 'invalid_json' or not isinstance(response, dict)
@@ -1397,8 +1406,9 @@ class SocialEngine:
                         mark_model_stage('parse')
                         choice = parse_plan(response.get('content') if isinstance(response, dict) else None,
                                             message_id=message['id'], user_id=user_id,
-                                            source_ids=self._plan_sources(message)['source_ids'])
+                                            source_ids=self._plan_sources(message)['source_ids'], reactions=reactions)
                 getattr(self, '_planner_failures', {}).pop(scope_id, None)
+                quiet['chosen'] = choice.get('reaction')
                 if choice.get('target_corrected'):
                     request_trace['target_corrected'] = choice['target_corrected']
                 reason = choice['reason'].strip()[:240] or '语义规划未给出有效理由'
@@ -1490,6 +1500,10 @@ class SocialEngine:
             finally:
                 outcome = ('cancelled' if request_trace.get('termination_reason') == 'cancelled' else
                            'reply' if accepted else 'failed' if request_trace.get('error_code') else 'skip')
+                if outcome == 'skip' and quiet.get('chosen'):
+                    task = asyncio.create_task(quiet['run'](quiet['chosen']))
+                    self._jobs.add(task)
+                    task.add_done_callback(self._jobs.discard)
                 if prescreen_task is not None:
                     if prescreen_task.done() and not prescreen_task.cancelled() and prescreen_task.exception() is None:
                         prescreen_verdict = prescreen_task.result()
