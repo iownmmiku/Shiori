@@ -164,14 +164,18 @@ Shiori 自己只处理撤回通知（不再使用被撤回的消息），别的�
 页面引入控制台样式和扩展 SDK 就能和控制台风格一致：
 
 ```html
+<script src="/static/appearance.js"></script>
 <link rel="stylesheet" href="/static/styles.css">
 <link rel="stylesheet" href="/static/experience.css">
 <link rel="stylesheet" href="/static/theme.css">
 <link rel="stylesheet" href="/static/extension-page.css">
+<link rel="stylesheet" href="/static/appearance.css">
 <script src="/static/extension-sdk.js" defer></script>
 <script src="app.js" defer></script>
 <body class="extension-page">…</body>
 ```
+
+`appearance.js` 和 `appearance.css` 让页面跟随控制台的深色、主题色和背景，不引入时页面保持浅色。自己的样式请用 `var(--ink)`、`var(--panel)`、`var(--line)`、`var(--teal)`（主题色）这些变量，不要写死颜色，否则深色下可能看不清。
 
 `window.ShioriExtension` 提供：
 

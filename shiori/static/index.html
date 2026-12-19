@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f4f3ef">
   <title>Shiori · 聊天与电脑助手</title>
+  <script src="/static/appearance.js?v=0.2.8&amp;brand=shiori"></script>
   <link rel="icon" type="image/svg+xml" href="/static/assets/brand/app.svg?v=0.2.8&amp;brand=shiori">
   <link rel="alternate icon" type="image/x-icon" href="/static/assets/brand/shiori.ico?v=0.2.8&amp;brand=shiori">
   <link rel="apple-touch-icon" href="/static/assets/brand/app-128.png?v=0.2.8&amp;brand=shiori">
@@ -18,6 +19,7 @@
   <link rel="stylesheet" href="/static/chat-workspace.css?v=0.2.8&amp;brand=shiori">
   <link rel="stylesheet" href="/static/memory-events.css?v=0.2.8&amp;brand=shiori">
   <link rel="stylesheet" href="/static/character.css?v=0.2.8&amp;brand=shiori">
+  <link rel="stylesheet" href="/static/appearance.css?v=0.2.8&amp;brand=shiori">
   <script src="/static/auth.js?v=0.2.8&amp;brand=shiori" defer></script>
   <script src="/static/workspace-features.js?v=0.2.8&amp;brand=shiori" defer></script>
   <script src="/static/quick-start.js?v=0.2.8&amp;brand=shiori" defer></script>
@@ -75,13 +77,15 @@
     <div class="main-shell">
       <header class="topbar">
         <div class="topbar-left"><button class="icon-button mobile-menu" id="menu-toggle" aria-label="展开导航">☰</button><span class="breadcrumb"><span class="workspace-prefix">工作空间 <span>/</span></span><strong id="page-breadcrumb">概览</strong></span></div>
-        <div class="topbar-right"><button class="btn small header-update" data-action="update-open" title="查看版本、检查更新与选择历史版本"><span id="header-version">v0.2.2 beta</span><span>版本与更新</span></button><label class="scope-picker"><span id="scope-icon"></span><select id="global-scope" aria-label="选择会话空间"></select></label><span class="topbar-divider"></span><button class="icon-button" data-action="refresh" title="刷新数据" aria-label="刷新数据" id="refresh-button"></button><button class="btn ghost small logout-button" data-auth-action="logout" title="退出当前登录">退出登录</button><div class="owner-avatar" title="已认证管理员 Shiori">S</div></div>
+        <div class="topbar-right"><button class="btn small header-update" data-action="update-open" title="查看版本、检查更新与选择历史版本"><span id="header-version">v0.2.2 beta</span><span>版本与更新</span></button><label class="scope-picker"><span id="scope-icon"></span><select id="global-scope" aria-label="选择会话空间"></select></label><span class="topbar-divider"></span><button class="icon-button" id="appearance-button" type="button" title="外观" aria-label="外观" aria-haspopup="dialog" aria-expanded="false" aria-controls="appearance-panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor" stroke="none"/></svg></button><button class="icon-button" data-action="refresh" title="刷新数据" aria-label="刷新数据" id="refresh-button"></button><button class="btn ghost small logout-button" data-auth-action="logout" title="退出当前登录">退出登录</button><div class="owner-avatar" title="已认证管理员 Shiori">S</div></div>
       </header>
       <div id="port-warning" class="port-warning" role="alert" hidden></div>
       <main id="content" tabindex="-1"><div class="loading-page"><span class="spinner"></span><p>正在启动 Shiori…</p></div></main>
       <footer class="page-footer"><span>Shiori <span id="version-label">—</span></span></footer>
     </div>
   </div>
+  <section id="appearance-panel" class="look-panel" role="dialog" aria-label="外观" hidden></section>
+  <input type="file" id="appearance-file" accept="image/*" hidden>
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
   <dialog id="modal" class="modal"><div id="modal-content"></div></dialog>
   <input type="file" id="image-input" accept="image/jpeg,image/png,image/webp,image/gif" multiple hidden>

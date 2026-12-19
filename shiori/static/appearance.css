@@ -1,0 +1,120 @@
+/* Dark mode, accent colours and backdrops, as chosen in the 外观 panel
+   (appearance.js sets the data attributes on <html>). Loaded after every other
+   stylesheet: it replaces the tokens of theme.css, and below them repairs the
+   few places where older sheets write a colour instead of using a token. */
+
+:root{--accent-base:#8c5b4c;--panel-solid:#fffcf9;--panel-2-solid:#fbf6f1;--paper-solid:#f7f0e9}
+:root[data-accent=amber]{--accent-base:#9a6420}
+:root[data-accent=berry]{--accent-base:#a2486a}
+:root[data-accent=violet]{--accent-base:#75589f}
+:root[data-accent=indigo]{--accent-base:#466a9c}
+:root[data-accent=pine]{--accent-base:#3f7864}
+
+/* A name only the schedule page reads, with the original colour as fallback. */
+:root:is([data-theme=dark],[data-accent]:not([data-accent=chestnut])){--accent-soft:var(--teal-wash)}
+
+/* Every accent but the original derives its set from one colour. */
+:root[data-theme=light][data-accent]:not([data-accent=chestnut]){
+  --teal:var(--accent-base);--teal-d:color-mix(in oklab,var(--accent-base) 78%,#000);--olive:var(--teal);
+  --teal-wash:color-mix(in oklab,var(--accent-base) 13%,#fffcf9);--teal-glow:color-mix(in srgb,var(--accent-base) 20%,transparent);
+  --teal-soft:color-mix(in oklab,var(--accent-base) 76%,#fff);
+  --btn-a:color-mix(in oklab,var(--accent-base) 92%,#000);--btn-b:color-mix(in oklab,var(--accent-base) 74%,#000);--btn-c:color-mix(in oklab,var(--accent-base) 68%,#000);
+  --btn-a2:var(--accent-base);--btn-b2:color-mix(in oklab,var(--accent-base) 80%,#000);
+  --slab:color-mix(in oklab,var(--accent-base) 26%,#2f2a38);--slab-2:color-mix(in oklab,var(--accent-base) 34%,#3b3546);
+  --slab-hi:color-mix(in oklab,var(--accent-base) 34%,#352f3f);--slab-end:color-mix(in oklab,var(--accent-base) 62%,#2b2430);
+  --paper-solid:color-mix(in oklab,var(--accent-base) 6%,#f8f5f1);--panel-2-solid:color-mix(in oklab,var(--accent-base) 3%,#fbf8f5);
+  --paper:var(--paper-solid);--panel-2:var(--panel-2-solid);
+  --line:color-mix(in oklab,var(--accent-base) 12%,#f0ebe6);--line-2:color-mix(in oklab,var(--accent-base) 8%,#f5f1ed);--line-3:color-mix(in oklab,var(--accent-base) 20%,#e3dcd5);
+}
+
+:root[data-theme=dark]{
+  color-scheme:dark;
+  --paper-solid:color-mix(in oklab,var(--accent-base) 5%,#171418);--panel-solid:color-mix(in oklab,var(--accent-base) 5%,#221e24);--panel-2-solid:color-mix(in oklab,var(--accent-base) 4%,#1c191e);
+  --paper:var(--paper-solid);--panel:var(--panel-solid);--panel-2:var(--panel-2-solid);--field:#1a171c;--field-focus:#151217;
+  --ink:#f0e8e4;--ink-2:#d6cbc7;--ink-3:#bcafad;--muted:#a69a9a;--placeholder:#897d80;
+  --line:color-mix(in oklab,var(--accent-base) 9%,#383239);--line-2:color-mix(in oklab,var(--accent-base) 7%,#2e2930);--line-3:color-mix(in oklab,var(--accent-base) 12%,#4b444d);--line-4:#6a616b;
+  --teal:color-mix(in oklab,var(--accent-base) 84%,#fff);--teal-d:color-mix(in oklab,var(--accent-base) 46%,#fff);--olive:var(--teal);
+  --teal-wash:color-mix(in oklab,var(--accent-base) 30%,#201c22);--teal-glow:color-mix(in srgb,var(--accent-base) 40%,transparent);--teal-soft:color-mix(in oklab,var(--accent-base) 70%,#fff);
+  --btn-a:color-mix(in oklab,var(--accent-base) 96%,#fff);--btn-b:color-mix(in oklab,var(--accent-base) 84%,#000);--btn-c:color-mix(in oklab,var(--accent-base) 88%,#fff);
+  --btn-a2:color-mix(in oklab,var(--accent-base) 90%,#fff);--btn-b2:color-mix(in oklab,var(--accent-base) 92%,#000);--btn-glow:#00000080;
+  --copper:#d09a6c;--copper-2:#dbab80;--amber-wash:#3a2d20;--amber-ink:#efcf9f;--amber-line:#5c4730;
+  --danger:#e58377;--danger-wash:#3f2523;--danger-ink:#f4b9b0;--danger-line:#6b3b36;--notice-ink:var(--ink-2);
+  --slab:color-mix(in oklab,var(--accent-base) 22%,#373143);--slab-2:color-mix(in oklab,var(--accent-base) 26%,#48405a);--slab-hi:color-mix(in oklab,var(--accent-base) 26%,#403950);--slab-end:color-mix(in oklab,var(--accent-base) 55%,#2a232e);
+  --wash:#ffffff0f;--lift:#ffffff14;--bar:color-mix(in srgb,var(--paper-solid) 82%,transparent);--bar-line:#ffffff12;
+  --side:color-mix(in srgb,var(--panel-2-solid) 88%,transparent);--side-solid:var(--panel-2-solid);--track:#120f13;
+  --thumb:#4d4650;--thumb-2:#675e6a;--switch-off:#544c57;--glass:color-mix(in srgb,var(--panel-solid) 90%,transparent);--edge:#ffffff14;
+  --glow-b:#d09a6c14;
+  --sh-1:0 1px 2px #00000047;--sh-2:0 12px 28px -10px #0000008c,0 2px 6px -2px #00000059;--sh-3:0 30px 70px -18px #000000b3,0 8px 20px -8px #00000073;
+}
+
+/* ---------- backdrop ---------- */
+:root[data-backdrop] body{background:var(--paper-solid)}
+:root[data-backdrop] body::before{z-index:-2;inset:-28px;background:var(--backdrop-image,none) center/cover no-repeat}
+:root[data-backdrop] body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:color-mix(in srgb,var(--paper-solid) var(--backdrop-dim,78%),transparent)}
+:root[data-backdrop=image] body::before{filter:blur(var(--backdrop-blur,6px))}
+:root[data-backdrop=image][data-theme=dark] body::before{filter:blur(var(--backdrop-blur,6px)) brightness(.65)}
+:root[data-backdrop=glow] body::before{background:
+  radial-gradient(56vmax 46vmax at 8% 2%,color-mix(in oklab,var(--accent-base) 78%,#fff),transparent 70%),
+  radial-gradient(48vmax 42vmax at 96% 14%,#d9a56a,transparent 70%),
+  radial-gradient(60vmax 50vmax at 82% 104%,color-mix(in oklab,var(--accent-base) 55%,#7a8fd0),transparent 70%),
+  radial-gradient(44vmax 40vmax at 14% 100%,#d98f95,transparent 70%),var(--paper-solid)}
+:root[data-backdrop=plaid] body::before{--tone:color-mix(in srgb,var(--accent-base) 42%,transparent);--fine:color-mix(in srgb,#c98a4a 50%,transparent);background:
+  repeating-linear-gradient(0deg,var(--tone) 0 26px,transparent 26px 96px),repeating-linear-gradient(90deg,var(--tone) 0 26px,transparent 26px 96px),
+  repeating-linear-gradient(0deg,transparent 0 60px,var(--fine) 60px 62px,transparent 62px 96px),repeating-linear-gradient(90deg,transparent 0 60px,var(--fine) 60px 62px,transparent 62px 96px),var(--paper-solid)}
+/* See-through cards, without a blur of their own: a page can hold hundreds. */
+:root[data-backdrop]{
+  --panel:color-mix(in srgb,var(--panel-solid) var(--card-alpha,88%),transparent);--panel-2:color-mix(in srgb,var(--panel-2-solid) calc(var(--card-alpha,88%) - 14%),transparent);
+  --side:color-mix(in srgb,var(--panel-2-solid) calc(var(--card-alpha,88%) - 14%),transparent);--bar:color-mix(in srgb,var(--paper-solid) 62%,transparent);
+}
+:root[data-backdrop] .bot-config-tabs{box-shadow:0 14px 24px -12px #2b273433}
+/* Small print stands directly on the backdrop in places. */
+:root[data-backdrop]{--muted:var(--ink-3)}
+:root[data-backdrop=image][data-theme=light]{--muted:var(--ink-2);--ink-3:var(--ink-2)}   /* readable over a black picture too */
+:root[data-backdrop] :is(.chat-workspace,.chat-feed,.chat-composer){background:transparent}
+:root[data-backdrop] .chat-layout{background:color-mix(in srgb,var(--paper-solid) calc(var(--card-alpha,88%) - 38%),transparent)}
+/* Over other content these stay solid. */
+:root .modal,:root .toast,:root .sidebar-icon-palette,:root .look-panel{--panel:var(--panel-solid);--panel-2:var(--panel-2-solid)}
+/* An extension page shows the console's backdrop through its transparent frame. */
+:root[data-backdrop] body.extension-page{background:transparent}
+:root body.extension-page::after{display:none}
+
+/* ---------- the 外观 panel ---------- */
+:root .look-panel{position:fixed;z-index:60;top:64px;right:20px;width:min(332px,calc(100vw - 24px));max-height:calc(100dvh - 84px);overflow:auto;padding:18px 18px 14px;border:1px solid var(--line);border-radius:18px;background:var(--panel);box-shadow:var(--sh-3);color:var(--ink);transform-origin:calc(100% - 40px) 0;animation:look-in .28s var(--spring)}
+:root .look-panel[hidden]{display:none}
+@keyframes look-in{from{opacity:0;transform:translateY(-6px) scale(.97)}to{opacity:1;transform:none}}
+:root .look-panel h2{margin:0 0 14px;font-size:16px;font-weight:650}
+:root .look-row{margin-bottom:14px}
+:root .look-row>span,:root .look-range>span{display:block;margin-bottom:7px;color:var(--ink-2);font-size:12.5px;font-weight:600}
+:root .look-choices{display:flex;gap:2px;padding:3px;border-radius:12px;background:var(--wash)}
+:root .look-choices button{flex:1;min-width:0;padding:7px 4px;border:0;border-radius:9px;background:transparent;color:var(--ink-3);font:inherit;font-size:12.5px;cursor:pointer;transition:background .2s,color .2s}
+:root .look-choices button:hover{color:var(--ink)}
+:root .look-choices button[aria-pressed=true]{background:var(--panel-solid);color:var(--ink);font-weight:650;box-shadow:var(--sh-1),0 0 0 1px var(--line)}
+:root .look-swatches{display:flex;gap:12px}
+:root .look-swatches button{width:30px;height:30px;padding:0;border:0;border-radius:50%;background:var(--swatch);cursor:pointer;transition:transform .25s var(--spring),box-shadow .2s}
+:root .look-swatches button:hover{transform:scale(1.1)}
+:root .look-swatches button[aria-pressed=true]{box-shadow:0 0 0 3px var(--panel-solid),0 0 0 5px var(--swatch)}
+:root .look-image{display:flex;gap:8px;margin:-4px 0 14px}
+:root .look-range{display:grid;grid-template-columns:132px 1fr;align-items:center;gap:10px;margin-bottom:10px}
+:root .look-range>span{margin:0}
+:root .look-range small{display:block;margin-top:2px;color:var(--muted);font-size:11px;font-weight:400;line-height:1.4}
+:root .look-range input{width:100%;min-width:0}
+:root .look-note{margin:12px 0 0;padding-top:11px;border-top:1px solid var(--line-2);color:var(--muted);font-size:11.5px}
+:root .look-note.error{color:var(--danger)}
+
+/* ---------- dark repairs: colours the older sheets write out ---------- */
+:root .breadcrumb .workspace-prefix,:root .breadcrumb .workspace-prefix span{color:var(--muted)}
+:root[data-theme=dark] :is(.review-reason,.context-summary-text,.sidebar-manage-note,.auth-note,.life-preview,.life-job,.job-step pre){background:var(--panel-2);border-color:var(--line);color:var(--ink-2)}
+:root[data-theme=dark] :is(.nav-indicator,.manage-tab-badge,.job-file-link,.life-tab.active,.diagnostic-card.info .diagnostic-symbol){background:var(--teal-wash);border-color:transparent;color:var(--teal-d)}
+:root[data-theme=dark] :is(.pending-badge,.auth-restart,.auth-warning,.diagnostic-card.warning .diagnostic-symbol){background:var(--amber-wash);border-color:var(--amber-line);color:var(--amber-ink)}
+:root[data-theme=dark] .diagnostic-card.error .diagnostic-symbol{background:var(--danger-wash);color:var(--danger-ink)}
+:root[data-theme=dark] :is(.sidebar-icon-picker>summary,.icon-choice:not(.active)){background:var(--field);border-color:var(--line-3);color:var(--ink-2)}
+:root[data-theme=dark] :is(.sidebar-icon-picker>summary,.icon-choice:not(.active)):hover{background:var(--teal-wash);color:var(--teal-d)}
+:root[data-theme=dark] :is(.tool-review-heading,.details,.chat-inline-progress strong,.job-step strong,.corpus-files strong,.sidebar-manage-page-title,.discovery-heading,.discovered-models>label,.qq-ingress-summary strong){color:var(--ink)}
+:root[data-theme=dark] .quick-connector-guide p{color:var(--ink-2)}
+:root[data-theme=dark] .message-references button{color:var(--teal-d)}
+/* A chosen tab is lifted off its track, not sunk into it. */
+:root[data-theme=dark] :is(.look-choices button[aria-pressed=true],.filter-tab.active,.manage-tab.active,.bot-config-tabs .btn.primary,.memory-kind-filters .btn.primary){background:color-mix(in srgb,var(--panel-solid) 82%,#fff);box-shadow:var(--sh-1)}
+/* Browsers draw the native track white next to a light accent colour. */
+:root .look-range input,:root[data-theme=dark] .range-with-value input[type=range]{-webkit-appearance:none;appearance:none;height:20px;margin:0;background:linear-gradient(var(--line-3),var(--line-3)) center/100% 4px no-repeat;border-radius:2px;cursor:pointer}
+:root .look-range input::-webkit-slider-thumb,:root[data-theme=dark] .range-with-value input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border:0;border-radius:50%;background:var(--teal);box-shadow:var(--sh-1)}
+:root .look-range input::-moz-range-thumb,:root[data-theme=dark] .range-with-value input[type=range]::-moz-range-thumb{width:16px;height:16px;border:0;border-radius:50%;background:var(--teal);box-shadow:var(--sh-1)}

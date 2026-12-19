@@ -137,7 +137,7 @@ async function fullScriptIntegration(){
   const browser={console,URL,URLSearchParams,AbortController,FormData,setTimeout,clearTimeout,EventSource:class{close(){}addEventListener(){}},
     location:{protocol:"http:",host:"127.0.0.1:18765",hash:"",pathname:"/",search:""},history:{replaceState(){}},
     localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},sessionStorage:{getItem(){return"1";},setItem(){}},
-    document:{body:{classList:{add(){},remove(){},toggle(){}}},querySelector:selector=>selector.includes("form")?null:element(selector),querySelectorAll(){return[];},addEventListener:(name,handler)=>{listeners[name]=handler;},getElementById:element},
+    document:{documentElement:{dataset:{},style:{setProperty(){},removeProperty(){}}},body:{classList:{add(){},remove(){},toggle(){}}},querySelector:selector=>selector.includes("form")?null:element(selector),querySelectorAll(){return[];},addEventListener:(name,handler)=>{listeners[name]=handler;},getElementById:element},
     fetch:async url=>{assert.ok(url.startsWith("/"),"UI bootstrap must not send external requests");let data=[];
       if(url==="/api/bootstrap")data={settings,scopes,personas:[],version:"0.8.0",setup_required:false};
       else if(url==="/api/auth/status")data={authenticated:true,mode:"password",password_set:true,remote_enabled:false};
@@ -148,7 +148,7 @@ async function fullScriptIntegration(){
       else if(url==="/api/system")data={supported:false};
       else if(url.startsWith("/api/diagnostics"))data={checks:[],model:{configured:false},qq:{enabled:false},features:{started_at:"2026-12-01T03:44:54Z",window:20,items:[{purpose:"image_caption",label:"图片描述",status:"failing",recent:20,recent_failed:19,calls:42,failed:39,reason_text:"输出额度不够：模型回答前想得太久，还没写完就被截断",advice:"可以在“机器人配置 → 模型”里调低思考强度。"},{purpose:"planner",label:"回复判断",status:"ok",recent:20,recent_failed:0,calls:300,failed:0,reason_text:"",advice:""}]}};
       return{ok:true,status:200,json:async()=>data,text:async()=>"# Local guide\nSafe local help"};},
-    scrollTo(){},navigator:{},
+    scrollTo(){},addEventListener(){},navigator:{},
   };
   browser.window=browser;vm.createContext(browser);
   for(const file of require('./ui_modules.cjs').integrationScripts){

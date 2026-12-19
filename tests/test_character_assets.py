@@ -27,10 +27,11 @@ def test_every_character_image_the_stylesheet_uses_exists_and_has_transparency_w
         assert path.stat().st_size < 700 * 1024, name
 
 
-def test_character_stylesheet_loads_last_with_the_release_label():
+def test_character_and_appearance_stylesheets_load_last_with_the_release_label():
     html = (STATIC / 'index.html').read_text('utf-8')
     sheets = re.findall(r'<link rel="stylesheet" href="/static/([\w.-]+)\?', html)
-    assert sheets[-1] == 'character.css'
+    # The chosen look replaces the colours of every sheet before it.
+    assert sheets[-2:] == ['character.css', 'appearance.css']
 
 
 def test_character_art_ships_in_source_and_wheel_packages():
