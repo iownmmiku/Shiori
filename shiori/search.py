@@ -270,9 +270,10 @@ class SearchService:
             return {'query': query, 'source': _public_url(raw.get('source', '')), 'text': str(raw.get('text') or '')[:10000],
                     'links': links, 'channel': str(raw.get('channel') or 'public')[:40],
                     'results': [{'title': '', 'url': url, 'content': ''} for url in links],
-                    'failures': [{'channel': item['channel'], 'status': 'unavailable'} for item in raw.get('failures', [])[:3]
-                                 if isinstance(item, dict) and item.get('channel') in ('bing_html', 'bing_rss', 'duckduckgo_html')
-                                 and item.get('status') == 'unavailable']}
+                    'failures': [{'channel': item['channel'], 'status': item['status']} for item in raw.get('failures', [])[:4]
+                                 if isinstance(item, dict)
+                                 and item.get('channel') in ('bing_html', 'duckduckgo_lite', 'bing_rss', 'duckduckgo_html')
+                                 and item.get('status') in ('unavailable', 'off_topic')]}
         values = raw.get('web', {}).get('results', []) if provider == 'brave' and isinstance(raw.get('web'), dict) else raw.get('results')
         # Brave omits web when it found no web result; an explicit query still
         # distinguishes that documented empty response from an error envelope.

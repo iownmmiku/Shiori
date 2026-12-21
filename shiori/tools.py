@@ -12,6 +12,7 @@ import json
 import re
 import socket
 import ssl
+import unicodedata
 import zlib
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -102,6 +103,9 @@ class _TextParser(HTMLParser):
         super().__init__()
         self.parts, self.hidden, self.title, self.in_title, self.links = [], 0, [], False, []
         self.search_links, self.in_result_heading = [], False
+        # Result titles, aligned with search_links, let search tell an
+        # answer page from one that ignored the query.
+        self.search_titles, self._search_anchor = [], None
         self.published_at, self.updated_at, self.event_dates = '', '', []
         self.description, self.meta_title = '', ''
         self._jsonld = None
@@ -138,9 +142,12 @@ class _TextParser(HTMLParser):
             href = dict(attrs).get('href') or ''
             if len(self.links) < 120 and len(href) <= 3000 and href.startswith(('http://', 'https://', '/')):
                 self.links.append(href)
+            classes = (attributes.get('class') or '').split()
             if (len(self.search_links) < 30 and len(href) <= 3000
-                    and (self.in_result_heading or 'result__a' in (attributes.get('class') or '').split())):
+                    and (self.in_result_heading or 'result__a' in classes or 'result-link' in classes)):
                 self.search_links.append(href)
+                self.search_titles.append('')
+                self._search_anchor = len(self.search_titles) - 1
         if tag in ('p', 'div', 'br', 'li', 'h1', 'h2', 'h3', 'article', 'section'):
             self.parts.append('\n')
     def handle_endtag(self, tag):
@@ -157,11 +164,15 @@ class _TextParser(HTMLParser):
             self.in_title = False
         if tag == 'h2':
             self.in_result_heading = False
+        if tag == 'a':
+            self._search_anchor = None
     def handle_data(self, data):
         if self._jsonld is not None and sum(map(len, self._jsonld)) < 100000:
             self._jsonld.append(data[:100000])
         if not self.hidden:
             self.parts.append(data)
+            if self._search_anchor is not None and len(self.search_titles[self._search_anchor]) < 300:
+                self.search_titles[self._search_anchor] += data[:300]
             if self.in_title:
                 self.title.append(data)
 
@@ -291,7 +302,8 @@ def _read_public(url: str, *, before_send=None):
                 link_chars += len(resolved)
             return {'url': url, 'title': ''.join(parser.title).strip() or parser.meta_title or host, 'description': parser.description,
                     'text': text[:16000], 'truncated': len(text) > 16000,
-                    'links': links, 'search_links': [urljoin(url, href) for href in parser.search_links], 'published_at': parser.published_at,
+                    'links': links, 'search_links': [urljoin(url, href) for href in parser.search_links],
+                    'search_titles': [' '.join(title.split())[:300] for title in parser.search_titles], 'published_at': parser.published_at,
                     'updated_at': parser.updated_at or public_date(response.getheader('Last-Modified', '')),
                     'event_dates': parser.event_dates, 'feed_items': feed_items}
         except (OSError, http.client.HTTPException) as exc:
@@ -395,6 +407,33 @@ def _search_result_url(value):
         return ''
 
 
+SEARCH_FILLER = {'最新', '近期', '推荐', '什么', '是什', '介绍', '相关', '资讯', '新闻',
+                 'the', 'and', 'for', 'with', 'what', 'is', 'of', 'to', 'in', 'on', 'how', 'best', 'new', 'latest'}
+
+
+def _query_terms(query):
+    """Words and character pairs that a page answering the query would mention."""
+    folded = unicodedata.normalize('NFKC', re.sub(r'(?i)\bsite:\S+', ' ', str(query))).casefold()
+    terms = set(re.findall(r'[a-z0-9]{2,}', folded))
+    for sequence in re.findall(r'[\u3040-\u30ff\u3400-\u9fff]+', folded):
+        terms.update([sequence] if len(sequence) == 1 else (sequence[index:index + 2] for index in range(len(sequence) - 1)))
+    return terms - SEARCH_FILLER
+
+
+def _title_hits(query, titles):
+    """How many of the first result titles mention the query, or None when there is too little to judge.
+
+    A search site can answer a server abroad with pages that ignore the query
+    (an AI assistant's home page for 关东煮, a mail service for 轻音社).
+    Those results share no word with the query, so the next channel is tried.
+    """
+    terms = _query_terms(query)
+    folded = [unicodedata.normalize('NFKC', title).casefold() for title in titles if isinstance(title, str) and title.strip()][:8]
+    if not terms or len(folded) < 2:
+        return None
+    return sum(any(term in title for term in terms) for title in folded)
+
+
 async def search_public(query, *, fetch=None):
     if not query.strip() or len(query) > 300:
         raise ValueError('搜索内容需为 1—300 个字符')
@@ -402,12 +441,14 @@ async def search_public(query, *, fetch=None):
     # words with a Chinese query. Ask for Chinese results when it is Chinese.
     chinese = bool(re.search(r'[㐀-鿿]', query))
     bing = '&setlang=zh-Hans&mkt=zh-CN&cc=CN' if chinese else ''
+    duckduckgo = '&kl=cn-zh' if chinese else ''
     channels = [
         ('bing_html', 'https://www.bing.com/search?q=' + quote(query) + bing),
+        ('duckduckgo_lite', 'https://lite.duckduckgo.com/lite/?q=' + quote(query) + duckduckgo),
         ('bing_rss', 'https://www.bing.com/search?format=rss&q=' + quote(query) + bing),
-        ('duckduckgo_html', 'https://html.duckduckgo.com/html/?q=' + quote(query) + ('&kl=cn-zh' if chinese else '')),
+        ('duckduckgo_html', 'https://html.duckduckgo.com/html/?q=' + quote(query) + duckduckgo),
     ]
-    failures = []
+    failures, off_topic = [], None
     fetch = fetch or read_public
     for channel, address in channels:
         try:
@@ -415,19 +456,35 @@ async def search_public(query, *, fetch=None):
             body = str(page.get('text') or '')
             if (not page.get('feed_items') and len(body) < 100) or any(x in body.lower() for x in ('verify you are human', 'unusual traffic', '请完成验证', 'anomaly-modal')):
                 raise ValueError('搜索渠道需要验证或暂不可用')
-            candidates = (page.get('search_links') or [item.get('url') for item in page.get('feed_items', []) if isinstance(item, dict)]
-                          or page.get('links', []))
-            urls = []
-            for candidate in candidates[:120]:
+            if page.get('search_links'):
+                titles = page.get('search_titles') or []
+                candidates = [(link, titles[index] if index < len(titles) else '') for index, link in enumerate(page['search_links'])]
+            elif page.get('feed_items'):
+                candidates = [(item.get('url'), str(item.get('title') or '')) for item in page['feed_items'] if isinstance(item, dict)]
+            else:
+                candidates = [(link, '') for link in page.get('links', [])]
+            urls, titles = [], []
+            for candidate, title in candidates[:120]:
                 result = _search_result_url(candidate)
                 if result and result not in urls:
                     urls.append(result)
+                    titles.append(title)
                     if len(urls) == 10:
                         break
             if not urls:
                 raise ValueError('搜索渠道没有返回可用公开链接')
-            return {'query': query, 'source': page['url'], 'text': body[:10000], 'links': urls,
-                    'channel': channel, 'failures': failures}
+            result = {'query': query, 'source': page['url'], 'text': body[:10000], 'links': urls,
+                      'channel': channel, 'failures': failures}
+            hits = _title_hits(query, titles)
+            if hits is None or hits >= 2:
+                return result
+            failures.append({'channel': channel, 'status': 'off_topic'})
+            if off_topic is None or hits > off_topic[0]:
+                off_topic = (hits, result)
         except (ValueError, OSError, TimeoutError):
             failures.append({'channel': channel, 'status': 'unavailable'})
+    if off_topic:
+        # Every channel answered with results that ignore the query; the
+        # closest set is still returned and the reader's own checks apply.
+        return {**off_topic[1], 'failures': [item for item in failures if item['channel'] != off_topic[1]['channel']]}
     raise ValueError('搜索渠道没有返回可用公开链接；渠道可能超时、需要验证或页面格式已变化，请直接提供资料链接后重试')

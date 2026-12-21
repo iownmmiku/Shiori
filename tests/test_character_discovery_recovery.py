@@ -29,9 +29,10 @@ async def test_search_html_failure_falls_back_to_real_feed_urls(monkeypatch):
 
     monkeypatch.setattr(tools, 'read_public', read)
     result = await tools.search_public('角色 作品')
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert result['channel'] == 'bing_rss' and result['links'] == ['https://wiki.example/character']
-    assert result['failures'] == [{'channel': 'bing_html', 'status': 'unavailable'}]
+    assert result['failures'] == [{'channel': 'bing_html', 'status': 'unavailable'},
+                                  {'channel': 'duckduckgo_lite', 'status': 'unavailable'}]
 
 
 @pytest.mark.anyio
@@ -39,7 +40,7 @@ async def test_another_search_engine_decodes_redirects_but_not_private_targets(m
     from urllib.parse import quote
 
     async def read(url):
-        if 'duckduckgo' not in url:
+        if 'html.duckduckgo' not in url:
             raise ValueError('网页返回 HTTP 503')
         return {'url': url, 'text': '有证据的公开搜索结果。' * 20, 'search_links': [
             'https://duckduckgo.com/l/?uddg=' + quote('https://docs.example/角色', safe=''),

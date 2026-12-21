@@ -8,7 +8,7 @@ window.ShioriWebSearch = (() => {
     brave:{name:"Brave Search",endpoint:"https://api.search.brave.com/res/v1/web/search",docs:"https://api-dashboard.search.brave.com/app/documentation/web-search/get-started"}
   };
   const channels = {public:"公共搜索",tavily:"Tavily",deepseek:"DeepSeek 搜索",brave:"Brave Search",
-    bing_html:"公共搜索 · Bing 网页",bing_rss:"公共搜索 · Bing RSS",duckduckgo_html:"公共搜索 · DuckDuckGo 网页"};
+    bing_html:"公共搜索 · Bing 网页",duckduckgo_lite:"公共搜索 · DuckDuckGo 精简版",bing_rss:"公共搜索 · Bing RSS",duckduckgo_html:"公共搜索 · DuckDuckGo 网页"};
   const defaults = {enabled:true,provider:"public",timeout_seconds:12,max_results:5,daily_calls:100,fallback_public:false};
   const diagnostics = {
     disabled:"网页搜索已停用，请先启用并保存。",
