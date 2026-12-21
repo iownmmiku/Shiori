@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # The last public release. A test build is that release's tree with only its
 # version labels changed (scripts/package_beta.py), so its documents and
 # packaged-app acceptance defaults still name the release.
-RELEASE = '0.2.8'
+RELEASE = '0.2.9'
 
 
 def test_first_public_release_keeps_all_current_packaged_app_checks():

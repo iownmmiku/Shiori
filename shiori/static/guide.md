@@ -1,20 +1,20 @@
-> 当前版本为 **Shiori 0.2.8**（正式版），在 0.2.7 的基础上只在服务明确拦截时才把消息移出之后的对话，带图回复被网关挡回时压图重试或不带图回复，记忆页加了“记忆整理中心”（合并预览和人格一致性检查），对方打字时预先算好记忆检索向量，转发的聊天记录带上前几张图片，答应拍照时当场画。
+> 当前版本为 **Shiori 0.2.9**（正式版），在 0.2.8 的基础上不再使用撤回的消息，她还没出字时把对方补的话合进同一个回复，清理写成文字的工具调用、写给谁的括号说明和推理块，合并的一轮也能画图、不画暴露的图，只有图片或表情的群消息要过接话门槛，出字后卡住的回复换备用模型，新增戳一戳、贴表情和群成员信息三个自带扩展（默认停用），控制台可以换深色、主题色和背景。
 
 > 连续消息、时间来源、模型入口和插件包的操作与兼容说明见[配置与消息处理](https://github.com/iownmmiku/Shiori/blob/main/docs/CONFIGURATION_WORKFLOWS.md)。
 
 > 对话衔接、时间回忆和摘要的当前规则见[历史与上下文说明](https://github.com/iownmmiku/Shiori/blob/main/docs/HISTORY_PIPELINE_AUDIT.md)。近期对话默认按24个用户轮次选择；受历史消息数和文字上限约束，不代表无限历史。
 
-# Shiori 0.2.8 使用指南
+# Shiori 0.2.9 使用指南
 
-本文描述 Shiori 0.2.8 的聊天、模型、QQ、人格、记忆、电脑任务与角色日程流程。[更新日志](https://github.com/iownmmiku/Shiori/blob/main/RELEASE_NOTES.md)与[测试报告](https://github.com/iownmmiku/Shiori/blob/main/TEST_REPORT.md)说明变化和实际验收范围，升级前保留完整数据副本。
+本文描述 Shiori 0.2.9 的聊天、模型、QQ、人格、记忆、电脑任务与角色日程流程。[更新日志](https://github.com/iownmmiku/Shiori/blob/main/RELEASE_NOTES.md)与[测试报告](https://github.com/iownmmiku/Shiori/blob/main/TEST_REPORT.md)说明变化和实际验收范围，升级前保留完整数据副本。
 
 Shiori 是本机运行的聊天机器人和任务助手。默认人格是原创角色佐藤栞（东京的高二学生，轻音社贝斯手，嘴硬心软的傲娇，也是 Shiori 的看板娘），可以在管理台聊天，也可以接入 NapCat、SnowLuma 或 QQ 官方机器人。电脑任务由管理员发起；普通聊天用户不会因能聊天而获得管理员权限。
 
 第一次使用的最短路径：下载并打开软件 → 设置登录密码 → 快速入门中添加供应商、获取并选择聊天模型 → 打开“Chat 工作台”发消息。默认名称可以直接沿用，QQ 和电脑能力可以稍后开启。
 
-在 [GitHub Releases 0.2.8](https://github.com/iownmmiku/Shiori/releases/tag/v0.2.8) 的 Assets 中下载：`shiori-0.2.8-Windows-Setup.exe` 是推荐安装版；`shiori-0.2.8-Windows-x64.zip` 是完整解压后运行的便携版；`shiori-0.2.8-source.zip` 需要 Python 3.11–3.13（推荐3.12）。安装包未做 Windows 代码签名，运行前核对旁置同名 `.sha256`。安装版与便携版无需 Python 或 Node，也不包含模型密钥、QQ 客户端和连接器。
+在 [GitHub Releases 0.2.9](https://github.com/iownmmiku/Shiori/releases/tag/v0.2.9) 的 Assets 中下载：`shiori-0.2.9-Windows-Setup.exe` 是推荐安装版；`shiori-0.2.9-Windows-x64.zip` 是完整解压后运行的便携版；`shiori-0.2.9-source.zip` 需要 Python 3.11–3.13（推荐3.12）。安装包未做 Windows 代码签名，运行前核对旁置同名 `.sha256`。安装版与便携版无需 Python 或 Node，也不包含模型密钥、QQ 客户端和连接器。
 
-已经在用 0.2.0 到 0.2.7 的用户，在“版本与更新”重新检查并选择 `v0.2.8` 即可切换，升级前另存完整数据目录。
+已经在用 0.2.0 到 0.2.8 的用户，在“版本与更新”重新检查并选择 `v0.2.9` 即可切换，升级前另存完整数据目录。
 
 ## Chat 工作台与 QQ 聊天管理
 
