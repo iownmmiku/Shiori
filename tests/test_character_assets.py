@@ -5,6 +5,7 @@ import tomllib
 from pathlib import Path
 
 from PIL import Image
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / 'shiori' / 'static'
@@ -54,6 +55,8 @@ def test_the_teal_palette_is_gone_from_the_console_except_the_app_icon():
 
 def test_download_page_and_readme_point_at_images_that_exist():
     site = ROOT / 'site'
+    if not site.is_dir():
+        pytest.skip('the download page is published from the repository, not the source package')
     html = (site / 'index.html').read_text('utf-8')
     for src in set(re.findall(r'(?:src|href)="(assets/[^"]+)"', html)):
         # The Pages workflow copies the app's character art into assets/character.
