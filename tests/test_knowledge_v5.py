@@ -102,6 +102,9 @@ async def test_public_exploration_is_sourced_and_not_user_memory(store):
     item = result['items'][0]
     assert item['url'] == sources.urls[0] and item['retrieved_at'] and item['valid_until']
     assert item['method'] == 'model_summary' and provider.calls[0][1]['purpose'] == 'knowledge'
+    # Room for a thinking model's reasoning before the note (900 was all spent on thinking).
+    from shiori.knowledge import SUMMARY_MAX_TOKENS
+    assert provider.calls[0][1]['max_tokens'] == SUMMARY_MAX_TOKENS >= 3000
     assert '私人地址' not in json.dumps([messages for messages, _ in provider.calls], ensure_ascii=False)
     assert not store.list_memories('web:default')
     assert not service.context('interested', '动画音乐')
