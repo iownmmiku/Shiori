@@ -3,6 +3,7 @@ import asyncio
 import json
 import threading
 from copy import deepcopy
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -11,6 +12,7 @@ from shiori import model_stream
 from shiori.chat import ChatService
 from shiori.db import Store
 from shiori.delivery import DeliveryLedger
+from shiori.memory_lifecycle import MemoryLifecycle
 from shiori.model_stream import receive_chat
 from shiori.onebot import OneBotBridge
 from shiori.settings import DEFAULTS
@@ -38,6 +40,34 @@ def test_newest_events_are_read_through_an_index_instead_of_sorting_the_table(tm
                        ('qq_sent', '2026-01-01', '2027-01-01'))
         latest = plan(store, 'SELECT data FROM events WHERE kind=? ORDER BY created_at DESC,rowid DESC LIMIT 1', ('qq_sent',))
         assert 'events_kind_time' in by_kind and 'events_kind_time' in latest and 'TEMP B-TREE' not in latest
+    finally:
+        store.close()
+
+
+def test_the_memory_cursor_finds_handled_messages_by_id_instead_of_walking_the_group(tmp_path):
+    """Its lock froze every chat for up to 4 s in a group of 100,000 messages (server, 2026-12-22)."""
+    store = Store(tmp_path)
+    try:
+        group = 'qq:group:202'
+        store.upsert_scope({'id': group, 'kind': 'group'})
+        lines = [store.add_message(group, '303', 'user', f'第 {index} 句') for index in range(6)]
+        other = store.add_message(group, '404', 'user', '别人的话')
+        lifecycle, statements = MemoryLifecycle(SimpleNamespace(store=store)), []
+        handled = lambda: set(lifecycle._details(group, '303')['processed_source_ids'])
+        store._conn.set_trace_callback(statements.append)
+        lifecycle.advance(group, '303', [*lines[2:5], other])        # the first two are still to be done
+        store._conn.set_trace_callback(None)
+        assert handled() == {line['id'] for line in lines[2:5]}
+        query = next(sql for sql in statements if sql.startswith('SELECT id FROM messages') and 'json_each' in sql)
+        found = plan(store, query)
+        assert 'sqlite_autoindex_messages' in found and 'messages_scope_time' not in found and 'messages_time' not in found, found
+        # Handled messages that are gone, or behind the cursor by now, leave the list.
+        with store._conn:
+            store._conn.execute('DELETE FROM messages WHERE id=?', (lines[3]['id'],))
+        lifecycle.advance(group, '303', [lines[0]])
+        assert handled() == {lines[2]['id'], lines[4]['id']}
+        lifecycle.advance(group, '303', [lines[1]])
+        assert not handled() and lifecycle._state(group, '303')[1] == lines[4]['id']
     finally:
         store.close()
 

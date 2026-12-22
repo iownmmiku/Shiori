@@ -130,7 +130,10 @@ class MemoryLifecycle:
                     processed.discard(row['id'])
                 if stopped or len(rows)<400:break
             if processed:
-                present=self.store._conn.execute("SELECT id FROM messages WHERE scope_id=? AND user_id=? AND (created_at>? OR (created_at=? AND rowid>?)) AND id IN (SELECT value FROM json_each(?))",(scope,str(user),state[0],state[0],order,json.dumps(sorted(processed)))).fetchall()
+                # By primary key, see Store.ordered_messages. Through a scope index this
+                # walked the group's messages with the store locked, and every chat
+                # waited: 25 of 37 freezes on the server in nine days, up to 4 s each.
+                present=self.store._conn.execute("SELECT id FROM messages WHERE +scope_id=? AND +user_id=? AND (+created_at>? OR (+created_at=? AND rowid>?)) AND id IN (SELECT value FROM json_each(?))",(scope,str(user),state[0],state[0],order,json.dumps(sorted(processed)))).fetchall()
                 processed={row[0] for row in present}
             state[3]=''
             self._save(scope,user,state,processed_source_ids=sorted(processed),failure_count=0)
