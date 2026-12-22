@@ -1,8 +1,11 @@
 """Trailing-edge ingress buffering; all transports/models are local fixtures."""
 import asyncio
 import json
+import shutil
+import subprocess
 import time
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
@@ -372,14 +375,16 @@ async def test_duplicate_image_references_do_not_consume_extra_window_capacity(s
 
 def test_global_defaults_roundtrip_and_optional_profile_scope_inheritance(tmp_path):
     settings = Settings(tmp_path)
-    assert settings.get()['debounce'] == {'enabled': False, 'seconds': 3, 'max_wait_seconds': 30, 'merge_followups': True}
+    assert settings.get()['debounce'] == {'enabled': False, 'seconds': 3, 'direct_seconds': 1, 'max_wait_seconds': 30, 'merge_followups': True}
     settings.update({'debounce': {'enabled': True, 'seconds': 4}})
     profile = deepcopy(settings.get()['bot_profiles'])
     profile['items'][0]['values'].update(debounce_seconds=2, debounce_enabled=None)
     settings.update({'bot_profiles': profile})
     restored = Settings(tmp_path)
+    assert resolved_debounce(restored.get())['direct_seconds'] == 1
     effective = resolve_scope({'id': 'qq:private:303', 'profile_id': '', 'profile_overrides': []}, restored)
-    assert resolved_debounce(restored.get(), effective) == {'enabled': True, 'seconds': 2, 'max_wait_seconds': 30, 'merge_followups': True}
+    # A chat with a wait of its own uses it for lines said to her too.
+    assert resolved_debounce(restored.get(), effective) == {'enabled': True, 'seconds': 2, 'direct_seconds': 2, 'max_wait_seconds': 30, 'merge_followups': True}
     effective = resolve_scope(dict(effective, debounce_enabled=False, profile_overrides=['debounce_enabled']), restored)
     assert resolved_debounce(restored.get(), effective)['enabled'] is False
 
@@ -387,6 +392,7 @@ def test_global_defaults_roundtrip_and_optional_profile_scope_inheritance(tmp_pa
 @pytest.mark.parametrize('patch', [
     {'enabled': 'true'}, {'seconds': 0}, {'seconds': float('nan')}, {'seconds': True},
     {'max_wait_seconds': 301}, {'seconds': 10, 'max_wait_seconds': 5},
+    {'direct_seconds': 0}, {'direct_seconds': 61}, {'direct_seconds': '1'}, {'direct_seconds': True}, {'direct_seconds': None},
 ])
 def test_invalid_global_debounce_is_rejected_without_mutation(tmp_path, patch):
     settings = Settings(tmp_path)
@@ -440,4 +446,133 @@ async def test_eight_rapid_lines_dispatch_once_without_speculative_embedding(set
         assert chat.calls[0][2] == '\n'.join(f'消息{i}' for i in range(8))
         assert store.last_event('qq_reply_timing')['details']['debounce_ms'] == 7 * spacing_ms
     finally:
+        await flow.close()
+
+
+def test_the_settings_form_shows_and_saves_both_waits():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node unavailable')
+    script = Path(__file__).resolve().parent.parent / 'shiori' / 'static' / 'workspace-features.js'
+    program = r'''
+const fs = require("fs"), vm = require("vm"), assert = require("assert"), saved = [];
+const field = (name, title, value) => `<input name="${name}" value="${value}">`;
+const box = {window:{}, state:{settings:{debounce:{enabled:true, seconds:3, direct_seconds:1.5, max_wait_seconds:30, merge_followups:true}}},
+  field, toggle:(name, title, hint, on) => `<input name="${name}" ${on ? "checked" : ""}>`, select:() => "", button:() => "", icon:() => "", e:String,
+  getForm:form => form, toast:() => {}, bootstrap:async () => {}, api:async (path, options) => { saved.push([path, options.method, options.body]); }};
+vm.createContext(box); vm.runInContext(fs.readFileSync(process.argv[process.argv.length - 1], "utf8"), box);
+const page = box.window.ShioriFeatures, html = page.debounceSection();
+assert(html.includes(field("seconds", "", 3)) && html.includes(field("direct_seconds", "", 1.5)), html);
+box.state.settings.debounce = {};
+assert(page.debounceSection().includes(field("direct_seconds", "", 1)));
+page.handleSubmit("debounce", {enabled:"on", seconds:"4", direct_seconds:"0.5", max_wait_seconds:"30", merge_followups:"on"}).then(() => {
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(saved)), [["/api/settings", "PUT",
+    {debounce:{enabled:true, seconds:4, direct_seconds:0.5, max_wait_seconds:30, merge_followups:true}}]]);
+  console.log("saved");
+});
+'''
+    done = subprocess.run([node, '-e', program, '--', str(script)], capture_output=True, text=True, encoding='utf-8', timeout=30)
+    assert done.returncode == 0 and done.stdout.strip() == 'saved', done.stderr
+
+
+# Lines said to her wait less (direct_seconds). The flow's clock is set by hand here: a window
+# that closes late in real time still records the wait it was given.
+
+@pytest.fixture
+def clock(setup, monkeypatch):
+    from types import SimpleNamespace
+    now = [1000.0]
+    monkeypatch.setattr('shiori.social.time', SimpleNamespace(monotonic=lambda: now[0]))
+    setup[1].config['debounce'].update(seconds=3, max_wait_seconds=30)
+    return now
+
+
+@pytest.fixture
+def windows(setup):
+    """Every closed window: how long it collected in ms, and its lines."""
+    flow, closed = setup[3], []
+    dispatch = flow._dispatch_window
+
+    async def record(key, batch):
+        closed.append((batch['debounce_ms'], [entry['text'] for entry in batch['entries']]))
+        return await dispatch(key, batch)
+    flow._dispatch_window = record
+    return closed
+
+
+async def say(flow, text, *, user='303', scope='qq:group:202', at=False, **metadata):
+    return await flow.handle(scope, user, text, [], {'at_bot': at, 'trusted_identity': {'account_id': user}, **metadata},
+                             direct=at or ':private:' in scope, wait=False)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('line, waited', [
+    ({'text': '在吗', 'scope': 'qq:private:303'}, 1000),
+    ({'text': '在吗', 'at': True}, 1000),
+    ({'text': '真的假的', 'reply_to_id': '77', 'reply_to_bot': True}, 1000),
+    ({'text': '小栞在吗'}, 1000),
+    ({'text': '今天的晚饭是咖喱饭'}, 3000),
+    ({'text': '真的假的', 'reply_to_id': '77', 'reply_to_bot': False}, 3000),
+], ids=['private', 'at', 'quote', 'name', 'remark', 'quote-of-another'])
+async def test_a_line_said_to_her_waits_less_than_other_group_lines(setup, clock, windows, line, waited):
+    flow = setup[3]
+    try:
+        await say(flow, **line)
+        clock[0] += 20
+        await drain(flow)
+        assert windows == [(waited, [line['text']])]
+    finally:
+        await flow.close()
+
+
+@pytest.mark.anyio
+async def test_one_line_said_to_her_shortens_the_wait_of_the_whole_window(setup, clock, windows):
+    flow = setup[3]
+    try:
+        await say(flow, '今天的晚饭是咖喱饭', user='101')
+        clock[0] += 2
+        await say(flow, '你觉得呢', at=True)
+        clock[0] += .5
+        await say(flow, '我也想吃', user='404')
+        clock[0] += 20
+        await drain(flow)
+        assert windows == [(3500, ['今天的晚饭是咖喱饭', '你觉得呢', '我也想吃'])]
+    finally:
+        await flow.close()
+
+
+@pytest.mark.anyio
+async def test_a_chat_with_its_own_wait_keeps_it_for_lines_said_to_her(setup, clock, windows):
+    store, config, _, flow, *_ = setup
+    store.upsert_scope({'id': 'qq:private:303', 'plan_enabled': False, 'debounce_seconds': 5})
+    try:
+        await say(flow, '在吗', scope='qq:private:303')
+        clock[0] += 20
+        await drain(flow)
+        config.config['debounce'].update(seconds=.5)         # an ordinary wait below direct_seconds holds for all
+        await say(flow, '在吗', at=True)
+        clock[0] += 20
+        await drain(flow)
+        assert [waited for waited, _ in windows] == [5000, 500]
+    finally:
+        await flow.close()
+
+
+@pytest.mark.anyio
+async def test_someone_writing_in_several_lines_gets_the_full_wait_from_the_second_on(setup, clock):
+    _, _, chat, flow, sent, _ = setup
+    chat.blocker, chat.begun, scope = asyncio.Event(), False, 'qq:private:303'
+    try:
+        await say(flow, '在吗', scope=scope)
+        clock[0] += 1
+        await asyncio.wait_for(chat.entered.wait(), 30)      # her reply is being prepared one second later
+        assert (await say(flow, '我想问个事', scope=scope))['code'] == 'joined_reply'
+        clock[0] += 2
+        await asyncio.sleep(.6)                              # the wait looks at the clock every .25 s
+        assert (await say(flow, '明天几点', scope=scope))['code'] == 'joined_reply' and len(chat.calls) == 1
+        clock[0] += 3
+        await drain(flow)
+        assert [text for _, text, _ in sent] == ['在吗\n我想问个事\n明天几点']
+    finally:
+        chat.blocker.set()
         await flow.close()

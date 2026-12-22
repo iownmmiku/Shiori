@@ -69,8 +69,9 @@ DEFAULTS = {
                     'input_notify': False},
     'budget': {'daily_tokens': 100000, 'daily_cost': 0.0},
     'time': {'timezone': 'Asia/Shanghai', 'awareness_enabled': True},
+    # direct_seconds: the wait after a line said to her (a private chat, an @, a quote or her name).
     # merge_followups: what the same person adds before her first word joins the reply being written.
-    'debounce': {'enabled': False, 'seconds': 3, 'max_wait_seconds': 30, 'merge_followups': True},
+    'debounce': {'enabled': False, 'seconds': 3, 'direct_seconds': 1, 'max_wait_seconds': 30, 'merge_followups': True},
     'memory': {'semantic_enabled': False, 'embedding_model': '', 'embedding_price': 0.0,
                'top_k': 5, 'auto_review': True, 'organization_enabled': True,
                'term_cache_mb':64, 'read_concurrency':2, 'read_queue_limit':32,
@@ -211,14 +212,18 @@ def validate_custom_params(custom_params) -> dict:
 
 
 def resolved_debounce(config, scope=None):
-    """Global defaults with optional profile/scope overrides; legacy merge is separate."""
+    """Global defaults with optional profile/scope overrides; legacy merge is separate.
+
+    `direct_seconds` is the wait after a line said to the bot, never longer than
+    `seconds`. A chat with a wait of its own uses that one for every line.
+    """
     scope = scope or {}
     options = dict(DEFAULTS['debounce'], **config.get('debounce', {}))
-    for key in options:
-        value = scope.get('debounce_' + key, (scope.get('settings') or {}).get('debounce_' + key))
-        if value is not None:
-            options[key] = value
+    own = {key: scope.get('debounce_' + key, (scope.get('settings') or {}).get('debounce_' + key)) for key in options}
+    options.update({key: value for key, value in own.items() if value is not None})
     options['seconds'] = max(.1, min(60, float(options['seconds'])))
+    options['direct_seconds'] = (options['seconds'] if own.get('seconds') is not None
+                                 else max(.1, min(options['seconds'], float(options['direct_seconds']))))
     options['max_wait_seconds'] = max(options['seconds'], min(300, float(options['max_wait_seconds'])))
     return options
 
@@ -823,7 +828,7 @@ class Settings:
             debounce = updated['debounce']
             if type(debounce['enabled']) is not bool or type(debounce['merge_followups']) is not bool:
                 raise ValueError('消息防抖开关须为布尔值')
-            for key, low, high in (('seconds', .1, 60), ('max_wait_seconds', 1, 300)):
+            for key, low, high in (('seconds', .1, 60), ('direct_seconds', .1, 60), ('max_wait_seconds', 1, 300)):
                 value = debounce[key]
                 if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
                     raise ValueError(f'消息防抖 {key} 须为 {low}—{high} 秒')

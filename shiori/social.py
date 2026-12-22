@@ -2305,7 +2305,11 @@ class ConversationFlow:
         self._take_in(batch, taken)
 
     async def _settle(self, scope_id, batch):
-        """Wait, as for any merged input, until the person who added something has finished."""
+        """Wait, as for any merged input, until the person who added something has finished.
+
+        The full wait, not the shorter one after a first line said to her: this
+        person writes in several lines, and a reply is started over only once.
+        """
         if batch.get('joined_at') is None:
             return
         while not self._closed and not batch.get('withdrawn') and len(batch['entries']) < 8:
@@ -2403,8 +2407,8 @@ class ConversationFlow:
 
     async def _queue_debounce(self, key, text, images, metadata, message, *, direct, reply_to_bot, wait):
         scope_id, user_id = key
-        batch = self._debounce_batches.get(key)
-        max_images = self.settings.get().get('context', {}).get('max_images', 3)
+        config, batch = self.settings.get(), self._debounce_batches.get(key)
+        max_images = config.get('context', {}).get('max_images', 3)
         merged_images = set(images or [])
         if batch is not None:
             merged_images.update(image for entry in batch['entries'] for image in entry['images'])
@@ -2433,7 +2437,8 @@ class ConversationFlow:
             self._jobs.add(task)
             task.add_done_callback(self._jobs.discard)
         batch['entries'].append({'message': message, 'text': text, 'images': list(images or []), 'metadata': dict(metadata),
-                                 'direct': direct, 'reply_to_bot': reply_to_bot or metadata.get('reply_to_bot', False)})
+                                 'direct': direct, 'reply_to_bot': reply_to_bot or metadata.get('reply_to_bot', False),
+                                 'to_bot': self._said_to_bot(key, config, text, metadata, direct, reply_to_bot)})
         batch['chars'] += len(text) + 1
         batch['last_at'] = time.monotonic()
         batch['direct'] = batch['direct'] or direct
@@ -2444,6 +2449,14 @@ class ConversationFlow:
         if wait:
             return await asyncio.shield(batch['future'])
         return {'accepted': True, 'code': 'debounce_buffered'}
+
+    def _said_to_bot(self, key, config, text, metadata, direct, reply_to_bot):
+        """A line in a private chat, or one in a group that @s, quotes or names her."""
+        if key[1] != 'group':
+            return True
+        scope = self.store.get_scope(key[0])
+        return _reply_trigger(resolved_identity(config, scope), at_bot=metadata.get('at_bot', direct),
+                              reply_to_bot=reply_to_bot or metadata.get('reply_to_bot'), named=_named(scope, text, config))[0]
 
     def _debounce_current(self, key, batch):
         scope_id, user_id = key
@@ -2484,7 +2497,11 @@ class ConversationFlow:
         scope_id, _user_id = key
         while self._debounce_current(key, batch):
             options = resolved_debounce(self.settings.get(), self.store.get_scope(scope_id))
-            deadline = min(batch['last_at'] + options['seconds'], batch['created_at'] + options['max_wait_seconds'])
+            # Something said to her gets an answer anyway, so it starts sooner; what the
+            # same person adds before her first word still joins that reply (_join_reply).
+            said_to_bot = any(entry.get('to_bot') for entry in batch['entries'])
+            deadline = min(batch['last_at'] + options['direct_seconds' if said_to_bot else 'seconds'],
+                           batch['created_at'] + options['max_wait_seconds'])
             remaining = deadline - time.monotonic()
             if batch['sealed'] or not options['enabled'] or remaining <= 0:
                 # A previous reply can hold the turn lock after collection has ended.

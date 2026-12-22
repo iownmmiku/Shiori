@@ -130,11 +130,11 @@ function timeAwarenessSection() {
 
 function debounceSection() {
   const cfg=state.settings.debounce || {};
-  return `<section class="panel settings-section" id="debounce-section"><h2>等你说完再回复</h2><p>群聊按群统一收集：不同成员连续 @ 或补充消息，共用一个等待窗口，统一判断和回复。私聊仍按当前对话收集，新消息会重新计时。</p><form data-form="debounce">${toggle("enabled","开启消息防抖","默认关闭。开启后，同群连续消息和图片一起处理；每条原消息的发送者与权限仍独立保留。关闭后恢复原有回复流程。",cfg.enabled ?? false)}<div class="form-grid">${field("seconds","等待时间（秒）",cfg.seconds ?? 3,"number","群聊从本群最后一条新消息重新计时，私聊从当前对话最后一条计算。","min=\"0.1\" max=\"60\" step=\"0.1\"")}</div>${toggle("merge_followups","她还没出字时，把补充的话合并进来","她正在想怎么回时，同一个人又补了一句：停下这次请求，等对方说完，再合在一起回复一次。每次回复最多重写一次，会多用一次模型请求；已经开始出字或用过工具时，补充的话仍单独回复。",cfg.merge_followups ?? true)}<details class="details"><summary>高级 · 最长等待保护</summary>${field("max_wait_seconds","持续发言最长收集（秒）",cfg.max_wait_seconds ?? 30,"number","限制连续输入的收集时间；模型处理与发送另计，不得短于等待时间。","min=\"1\" max=\"300\" step=\"0.1\"")}</details><p class="help-caption">已经开始生成或发送的回复会继续完成；同群等待处理的后续消息继续合入下一轮。一次回答仍可按“回复分段”发送多条气泡。命令按真实发起者处理，不因群聊合并扩大权限；停止收集只移除本人的待处理内容，已开始处理的多人回复不会被单个成员取消。本地网页等待期间可点击立即回复或取消，刷新页面会放弃尚未提交的消息。</p><div class="section-actions"><button type="submit" class="btn primary">保存防抖设置</button></div></form></section>`;
+  return `<section class="panel settings-section" id="debounce-section"><h2>等你说完再回复</h2><p>群聊按群统一收集：不同成员连续 @ 或补充消息，共用一个等待窗口，统一判断和回复。私聊仍按当前对话收集，新消息会重新计时。</p><form data-form="debounce">${toggle("enabled","开启消息防抖","默认关闭。开启后，同群连续消息和图片一起处理；每条原消息的发送者与权限仍独立保留。关闭后恢复原有回复流程。",cfg.enabled ?? false)}<div class="form-grid">${field("seconds","等待时间（秒）",cfg.seconds ?? 3,"number","群聊从本群最后一条新消息重新计时，私聊从当前对话最后一条计算。","min=\"0.1\" max=\"60\" step=\"0.1\"")}${field("direct_seconds","直接对她说的话等待（秒）",cfg.direct_seconds ?? 1,"number","QQ 私聊，以及群里 @、引用或叫到她名字的话。比“等待时间”长时，按“等待时间”算。","min=\"0.1\" max=\"60\" step=\"0.1\"")}</div>${toggle("merge_followups","她还没出字时，把补充的话合并进来","她正在想怎么回时，同一个人又补了一句：停下这次请求，等对方说完，再合在一起回复一次。每次回复最多重写一次，会多用一次模型请求；已经开始出字或用过工具时，补充的话仍单独回复。",cfg.merge_followups ?? true)}<details class="details"><summary>高级 · 最长等待保护</summary>${field("max_wait_seconds","持续发言最长收集（秒）",cfg.max_wait_seconds ?? 30,"number","限制连续输入的收集时间；模型处理与发送另计，不得短于等待时间。","min=\"1\" max=\"300\" step=\"0.1\"")}</details><p class="help-caption">已经开始生成或发送的回复会继续完成；同群等待处理的后续消息继续合入下一轮。一次回答仍可按“回复分段”发送多条气泡。命令按真实发起者处理，不因群聊合并扩大权限；停止收集只移除本人的待处理内容，已开始处理的多人回复不会被单个成员取消。本地网页等待期间可点击立即回复或取消，刷新页面会放弃尚未提交的消息。</p><div class="section-actions"><button type="submit" class="btn primary">保存防抖设置</button></div></form></section>`;
 }
 
 function debounceFields(values={}) {
-  return `<details class="details"><summary>单独设置消息防抖（可留空继承）</summary>${select("debounce_enabled","消息防抖",[["","跟随默认设置"],["true","开启"],["false","关闭"]],values.debounce_enabled == null ? "" : String(values.debounce_enabled))}<div class="form-grid">${field("debounce_seconds","等待时间（秒）",values.debounce_seconds ?? "","number","留空继承，默认3秒。","min=\"0.1\" max=\"60\" step=\"0.1\"")}${field("debounce_max_wait_seconds","最长收集（秒）",values.debounce_max_wait_seconds ?? "","number","留空继承，默认30秒。","min=\"0.1\" max=\"300\" step=\"0.1\"")}</div></details>`;
+  return `<details class="details"><summary>单独设置消息防抖（可留空继承）</summary>${select("debounce_enabled","消息防抖",[["","跟随默认设置"],["true","开启"],["false","关闭"]],values.debounce_enabled == null ? "" : String(values.debounce_enabled))}<div class="form-grid">${field("debounce_seconds","等待时间（秒）",values.debounce_seconds ?? "","number","留空继承，默认3秒。填写后，直接对她说的话也等这么久。","min=\"0.1\" max=\"60\" step=\"0.1\"")}${field("debounce_max_wait_seconds","最长收集（秒）",values.debounce_max_wait_seconds ?? "","number","留空继承，默认30秒。","min=\"0.1\" max=\"300\" step=\"0.1\"")}</div></details>`;
 }
 
 let clockTimer;
@@ -429,7 +429,7 @@ async function handleAction(action,target) {
 async function handleSubmit(kind,form) {
   const data = getForm(form), record = state.modalRecord;
   if(kind === "debounce") {
-    await api('/api/settings',{method:'PUT',body:{debounce:{enabled:!!data.enabled,seconds:Number(data.seconds),max_wait_seconds:Number(data.max_wait_seconds),merge_followups:!!data.merge_followups}}});
+    await api('/api/settings',{method:'PUT',body:{debounce:{enabled:!!data.enabled,seconds:Number(data.seconds),direct_seconds:Number(data.direct_seconds),max_wait_seconds:Number(data.max_wait_seconds),merge_followups:!!data.merge_followups}}});
     toast("消息防抖已保存");await bootstrap();return true;
   }
   if(kind === "memory-relation-search"){state.relationMemoryQuery=data.q;await renderPage();return true;}
