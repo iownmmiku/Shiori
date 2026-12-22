@@ -62,7 +62,7 @@ def _prescreen(verdict):
 
 
 LOCAL_FILTER = {'picture': '只有图片或表情', 'symbols': '只有符号或数字', 'reaction': '只有一句短反应',
-                'out_of_reach': '闲聊达不到当前门槛'}
+                'out_of_reach': '没点名她的话够不到当前门槛'}
 
 
 def _local_filter(verdict):

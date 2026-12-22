@@ -85,7 +85,7 @@ def activity(store, params):
     columns = list(zip(*replies)) if replies else [[]] * 9
     outcome = {'reply': 0, 'skip': 0, 'failed': 0, 'cancelled': 0}
     screen = {'mode': 'off', 'judged': 0, 'screened': 0, 'failed': 0}
-    # `out_of_reach` is the part of `skipped` that was ordinary talk below a high threshold.
+    # `out_of_reach` is the part of `skipped` that could not have reached a high threshold.
     local = {'mode': 'off', 'skipped': 0, 'out_of_reach': 0, 'would_skip': 0}
     planner_calls = unprompted = 0
     for kind, result, gate, mode, ok, screened, local_mode, local_kind, count in decisions:

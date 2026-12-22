@@ -107,7 +107,8 @@ def test_the_threshold_falls_only_while_she_is_behind(setup):
 
 @pytest.mark.anyio
 async def test_a_group_behind_its_minimum_joins_in_at_a_middling_score(setup):
-    store, _, planner, social, clock = setup
+    store, settings, planner, social, clock = setup
+    settings.config['planner']['skip_out_of_reach'] = False   # what the Planner itself decides; by default a stranger's line never reaches it at 82.5
     say = lambda: store.add_message(GROUP, '303', 'user', '今天有人去看展吗')
     result = await social.plan(store.get_scope(GROUP), say())
     assert result['reply']

@@ -819,7 +819,7 @@ class Settings:
             if updated['planner'].get('local_filter', 'on') not in ('off', 'shadow', 'on'):
                 raise ValueError('本地预筛须为 off、shadow 或 on')
             if type(updated['planner'].get('skip_out_of_reach', True)) is not bool:
-                raise ValueError('门槛较高时跳过闲聊的开关须为布尔值')
+                raise ValueError('门槛较高时跳过判断的开关须为布尔值')
             debounce = updated['debounce']
             if type(debounce['enabled']) is not bool or type(debounce['merge_followups']) is not bool:
                 raise ValueError('消息防抖开关须为布尔值')

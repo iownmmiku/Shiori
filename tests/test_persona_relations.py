@@ -122,7 +122,9 @@ async def test_she_joins_in_more_readily_when_a_relation_speaks(tmp_path):
     try:
         store.upsert_scope({'id': GROUP, 'cooldown_seconds': 0, 'merge_window_ms': 0})
         give_relations(store, GROUP, [{'account_id': BF, 'relation': '男朋友'}])
-        social = SocialEngine(store, Settings(), planner)
+        settings = Settings()
+        settings.config['planner']['skip_out_of_reach'] = False   # what the Planner itself decides; by default a stranger's line never reaches it at 82.5
+        social = SocialEngine(store, settings, planner)
         scope = store.get_scope(GROUP)
         stranger = await social.plan(scope, store.add_message(GROUP, STRANGER, 'user', '今天有人去看展吗'))
         assert not stranger['reply'] and last_gate(store)['threshold'] == 82.5 and 'relation' not in last_gate(store)

@@ -103,14 +103,15 @@ _UNWANTED = re.compile(
 # pictures are kept while image captions let the Planner see them.
 LOCAL_FILTER_MODES = ('off', 'shadow', 'on')
 LOCAL_FILTER_LABELS = {'picture': '只有图片或表情', 'symbols': '只有符号或数字', 'reaction': '只有一句短反应',
-                       'out_of_reach': '当前门槛高于闲聊能得的分'}
+                       'out_of_reach': '没点名她的话够不到当前门槛'}
 # Above this threshold, remarks of members the bot is not talking with are not
 # sent to the Planner (planner.skip_out_of_reach). Its scale keeps 70 and up
-# for unanswered questions and requests; on a live deployment over two weeks
-# no other remark counted for more than 72, and none of the 8,378 judged at a
-# threshold above 80 was answered. Anything worded like a question or a request still
-# goes to the Planner, so _ASKING is deliberately broad: a false match only
-# costs a call.
+# for unanswered questions and requests: while the threshold is only raised for
+# a while (she just joined in, or was told off), a very good one may still pass,
+# so those are judged. When the eagerness setting alone puts it this high, they
+# are skipped too: on a live deployment over 30 days none of the 31,000 lines
+# judged above this, 7,100 of them questions, was answered, nor counted for more
+# than 76. _ASKING is deliberately broad: a false match only costs a call.
 REACH_THRESHOLD = 80.0
 _ASKING = re.compile(
     r'[?？吗嗎嘛呢么麼谁誰哪啥咋求帮幫教]|怎样|怎樣|如何|多少|多久|多大|几[个個点次时天号]|为何|為何|是不是|有人|有没|有沒|有无|能不能|能否'
@@ -160,6 +161,11 @@ def bare_pictures(messages):
         if rest or not (placeholders or (item.get('metadata') or {}).get('images')):
             return False
     return bool(messages)
+
+
+def base_threshold(options):
+    """What an unprompted reply must score by the eagerness slider alone."""
+    return 95 - min(100, max(0, int(options.get('eagerness', 50)))) * 0.5
 
 
 def local_filter_kind(messages, *, pictures_described=False):
@@ -653,13 +659,12 @@ class SocialEngine:
     def reply_threshold(self, scope_id, options, daily=None):
         """Score an unprompted reply must reach now (above 100: none can).
         `daily` is daily_progress(): while she is behind it, the base falls to DAILY_MIN_FLOOR."""
-        eagerness = min(100, max(0, int(options.get('eagerness', 50))))
         now = time.monotonic()
         boost = sum(REFRACTORY_BOOST * 0.5 ** ((now - at) / REFRACTORY_HALF_LIFE)
                     for at in self._proactive_replies[scope_id] if now - at <= 6 * REFRACTORY_HALF_LIFE)
         boost += sum(FEEDBACK_BOOST * 0.5 ** ((now - at) / FEEDBACK_HALF_LIFE)
                      for at in self._rebukes[scope_id] if now - at <= 6 * FEEDBACK_HALF_LIFE)
-        threshold = round(95 - eagerness * 0.5 + boost, 1)
+        threshold = round(base_threshold(options) + boost, 1)
         if daily and daily['said'] < daily['due']:
             threshold = min(threshold, round(DAILY_MIN_FLOOR + boost, 1))
         return threshold
@@ -724,17 +729,18 @@ class SocialEngine:
                    {x['id'] for x in self._safe_bot_records(scope_id, user_id, blocked)})
         return self._partners([x for x in records if x['id'] not in blocked], message, bot_ids)
 
-    def _local_filter(self, scope, message, cfg, partners=None, threshold=0.0):
+    def _local_filter(self, scope, message, cfg, partners=None, threshold=0.0, usual=0.0):
         """The local pre-filter's verdict for an unprompted batch: a kind from LOCAL_FILTER_LABELS, or None.
-        `threshold` is what a reply must score now; 0 leaves 'out_of_reach' out."""
+        `threshold` is what a reply must score now (0 leaves 'out_of_reach' out), `usual` what
+        it must score when nothing raises or lowers it (base_threshold)."""
         batch = self._batch_messages(scope['id'], message)
         # Only a picture that was (or is being) described can tell the Planner anything.
         captions = getattr(self, 'image_captions', None)
         described = (bool((cfg.get('image_captions') or {}).get('enabled')) and captions is not None
                      and any(captions.covers(item.get('id')) for item in batch))
         kind = local_filter_kind(batch, pictures_described=described) if batch else None
-        if not kind and batch and threshold > REACH_THRESHOLD and not any(
-                _ASKING.search(str(item.get('content') or '')) for item in batch):
+        if not kind and batch and threshold > REACH_THRESHOLD and (usual > REACH_THRESHOLD or not any(
+                _ASKING.search(str(item.get('content') or '')) for item in batch)):
             kind = 'out_of_reach'
         if not kind:
             return None
@@ -1149,7 +1155,7 @@ class SocialEngine:
             return offered
         def filter_kind(options, partners=None):
             reach = threshold if threshold is not None and options.get('skip_out_of_reach', True) else 0.0
-            kind = self._local_filter(scope, message, cfg, partners=partners, threshold=reach)
+            kind = self._local_filter(scope, message, cfg, partners=partners, threshold=reach, usual=base_threshold(options))
             # The Planner also picks the emoji reaction, whatever the threshold.
             return None if kind == 'out_of_reach' and offer_reactions(options)[0] else kind
         # While cooling down, capped or just after speaking, only a message
@@ -1189,7 +1195,7 @@ class SocialEngine:
                 if kind:
                     out_of_reach = kind == 'out_of_reach'
                     try:
-                        self.store.add_event('planner_local_skip', '本地预筛：' + ('闲聊达不到当前门槛' if out_of_reach else '没有可判断的内容')
+                        self.store.add_event('planner_local_skip', '本地预筛：' + (LOCAL_FILTER_LABELS[kind] if out_of_reach else '没有可判断的内容')
                                              + '，未调用 Planner', scope_id=scope_id, outcome='skip',
                                              local_filter={'mode': 'on', 'kind': kind, **({'threshold': threshold} if out_of_reach else {})},
                                              **self._plan_sources(message))
