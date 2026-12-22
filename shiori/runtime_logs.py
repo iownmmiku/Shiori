@@ -61,7 +61,8 @@ def _prescreen(verdict):
             f"{AUDIENCES.get(verdict.get('audience'), verdict.get('audience') or '')} · {decision} · {_ms(verdict.get('latency_ms'))}")
 
 
-LOCAL_FILTER = {'picture': '只有图片或表情', 'symbols': '只有符号或数字', 'reaction': '只有一句短反应'}
+LOCAL_FILTER = {'picture': '只有图片或表情', 'symbols': '只有符号或数字', 'reaction': '只有一句短反应',
+                'out_of_reach': '闲聊达不到当前门槛'}
 
 
 def _local_filter(verdict):
@@ -69,6 +70,8 @@ def _local_filter(verdict):
     if not isinstance(verdict, dict) or not verdict.get('kind'):
         return ''
     label = LOCAL_FILTER.get(verdict['kind'], str(verdict['kind']))
+    if verdict.get('threshold') is not None:
+        label += f" {verdict['threshold']:g}"
     return f'本地预筛（影子）：会跳过，{label}' if verdict.get('mode') == 'shadow' else f'本地预筛：{label}'
 
 

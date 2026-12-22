@@ -76,21 +76,24 @@ def activity(store, params):
             params).fetchall()
         decisions = connection.execute(
             'SELECT kind,' + ','.join(path % key for key in (
-                'outcome', 'gate.result', 'prescreen.mode', 'prescreen.ok', 'prescreen.screened', 'local_filter.mode'))
+                'outcome', 'gate.result', 'prescreen.mode', 'prescreen.ok', 'prescreen.screened', 'local_filter.mode', 'local_filter.kind'))
             + ",COUNT(*) FROM events WHERE kind IN ('planner_timing','planner_prescreen','planner_local_skip')"
-            " AND created_at>=? AND created_at<? GROUP BY 1,2,3,4,5,6,7", params).fetchall()
+            " AND created_at>=? AND created_at<? GROUP BY 1,2,3,4,5,6,7,8", params).fetchall()
         unwanted = connection.execute(
             "SELECT COUNT(*) FROM events WHERE kind='planner_feedback' AND created_at>=? AND created_at<?", params).fetchone()[0]
     waits = [total - flow for total, flow, *_ in replies if isinstance(total, (int, float)) and isinstance(flow, (int, float))]
     columns = list(zip(*replies)) if replies else [[]] * 9
     outcome = {'reply': 0, 'skip': 0, 'failed': 0, 'cancelled': 0}
     screen = {'mode': 'off', 'judged': 0, 'screened': 0, 'failed': 0}
-    local = {'mode': 'off', 'skipped': 0, 'would_skip': 0}
+    # `out_of_reach` is the part of `skipped` that was ordinary talk below a high threshold.
+    local = {'mode': 'off', 'skipped': 0, 'out_of_reach': 0, 'would_skip': 0}
     planner_calls = unprompted = 0
-    for kind, result, gate, mode, ok, screened, local_mode, count in decisions:
+    for kind, result, gate, mode, ok, screened, local_mode, local_kind, count in decisions:
         if kind == 'planner_local_skip':
             # Skipped before the Planner: no planner_timing record exists for these.
             local['skipped'] += count
+            if local_kind == 'out_of_reach':
+                local['out_of_reach'] += count
             local['mode'] = 'on'
             continue
         if local_mode == 'shadow':

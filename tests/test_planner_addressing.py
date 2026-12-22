@@ -239,6 +239,7 @@ async def test_a_bystander_right_after_the_bots_line_is_not_taken_as_talking_to_
     the Planner called the bot its audience, and the bot answered "少管我"."""
     store, settings, planner, social = setup
     settings.config['planner']['eagerness'] = 25  # threshold 82.5
+    settings.config['planner']['skip_out_of_reach'] = False   # what the Planner itself decides; by default such remarks never reach it
     wrong = say(store, '606', '导致非常丝滑的坐反了', name='小周')
     store.add_message(GROUP, 'assistant', 'assistant', '行吧行吧，总算还知道换乘', source_ids=[wrong['id']])
     seven = say(store, '606', '这次坐了七个站才发觉', name='小周')
@@ -278,6 +279,7 @@ async def test_a_picture_from_a_bystander_is_not_taken_as_said_to_the_bot(setup)
 async def test_talking_with_the_bot_lapses_after_ten_minutes(setup):
     store, settings, planner, social = setup
     settings.config['planner']['eagerness'] = 0
+    settings.config['planner']['skip_out_of_reach'] = False   # what the Planner itself decides; by default such remarks never reach it
     old = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
     asked = say(store, '303', '这关好难', sent_at=old)
     store.add_message(GROUP, 'assistant', 'assistant', '多练练就好', source_ids=[asked['id']], sent_at=old)
@@ -298,6 +300,7 @@ async def test_a_line_meant_for_another_member_is_not_answered_as_if_said_to_the
     from shiori.runtime_logs import summary
     store, settings, planner, social = setup
     settings.config['planner']['eagerness'] = 25  # threshold 82.5
+    settings.config['planner']['skip_out_of_reach'] = False   # what the Planner itself decides; by default such remarks never reach it
     say(store, '303', '别骂我', name='阿九')
     say(store, '404', 'bb你们不一样', name='小林')
     planner.plan = {'audience': 'member', 'value': 85, 'speaker_intent': '在说阿九害羞'}

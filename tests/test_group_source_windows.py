@@ -203,7 +203,8 @@ async def test_multipart_reply_uses_fixed_sources_but_stops_after_real_mutation(
 @pytest.mark.parametrize('first_result', ['reply', 'skip'])
 async def test_slow_proactive_planner_coalesces_waiting_group_traffic(setup, first_result):
     store, config, provider, chat = setup
-    config.value['planner'].update(group_batch_ms=1, group_batch_messages=2, min_interval_ms=0)
+    # Right after the first reply the threshold is 90; the waiting batch must still be judged here.
+    config.value['planner'].update(group_batch_ms=1, group_batch_messages=2, min_interval_ms=0, skip_out_of_reach=False)
     sent = []
     original_complete = provider.complete
 

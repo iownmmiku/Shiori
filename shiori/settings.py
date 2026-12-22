@@ -81,7 +81,7 @@ DEFAULTS = {
     'planner': {'min_interval_ms':1200, 'daily_calls':300, 'daily_tokens':12000, 'max_age_ms':15000,
                 'group_batch_ms':1500,'group_batch_messages':4,
                 'proactive_max_replies':3,'proactive_window_seconds':600,'eagerness':50,
-                'structured_output':'auto','format_retry_enabled':False,'local_filter':'on'},
+                'structured_output':'auto','format_retry_enabled':False,'local_filter':'on','skip_out_of_reach':True},
     'prescreen': dict(PRESCREEN_DEFAULTS),
     'alerts': dict(ALERT_DEFAULTS),
     'image_captions': dict(IMAGE_CAPTION_DEFAULTS),
@@ -818,6 +818,8 @@ class Settings:
                 raise ValueError('备用回复判断开关须为布尔值')
             if updated['planner'].get('local_filter', 'on') not in ('off', 'shadow', 'on'):
                 raise ValueError('本地预筛须为 off、shadow 或 on')
+            if type(updated['planner'].get('skip_out_of_reach', True)) is not bool:
+                raise ValueError('门槛较高时跳过闲聊的开关须为布尔值')
             debounce = updated['debounce']
             if type(debounce['enabled']) is not bool or type(debounce['merge_followups']) is not bool:
                 raise ValueError('消息防抖开关须为布尔值')

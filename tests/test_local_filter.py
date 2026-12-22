@@ -1,7 +1,8 @@
 """Local pre-filter (social.local_filter_kind): unprompted group batches that hold
 nothing the Planner could weigh are skipped without a model call, but never a
 question, never a member who is talking with the bot, and never something the
-Planner can actually see (pictures, once image captions describe them)."""
+Planner can actually see (pictures, once image captions describe them). While the
+reply threshold is above REACH_THRESHOLD, other members' remarks are skipped too."""
 import json
 import shutil
 import subprocess
@@ -99,6 +100,11 @@ def test_the_setting_defaults_to_on_and_is_validated(tmp_path):
     for bad in ('screen', '', None, True):
         with pytest.raises(ValueError):
             settings.update({'planner': {'local_filter': bad}})
+    assert settings.get()['planner']['skip_out_of_reach'] is True
+    assert settings.update({'planner': {'skip_out_of_reach': False}})['planner']['skip_out_of_reach'] is False
+    for bad in ('on', None, 1):
+        with pytest.raises(ValueError):
+            settings.update({'planner': {'skip_out_of_reach': bad}})
 
 
 @pytest.mark.anyio
@@ -197,6 +203,106 @@ async def test_only_pictures_being_described_go_to_the_planner(store):
     await social.close()
 
 
+REMARK = '今天的晚饭是咖喱饭'
+
+
+@pytest.mark.anyio
+async def test_a_remark_that_cannot_reach_the_threshold_is_skipped(store):
+    planner = Planner()
+    social = SocialEngine(store, Settings('on', eagerness=25, min_interval_ms=60000), planner)     # threshold 82.5
+    result = await social.plan(store.get_scope(GROUP), say(store, '303', REMARK))
+    assert not result['reply'] and not planner.calls
+    assert result['local_filter'] == 'out_of_reach' and '本地预筛' in result['reason'] and '接话门槛' not in result['reason']
+    logged = events(store, 'planner_local_skip')
+    assert [entry['local_filter'] for entry in logged] == [{'mode': 'on', 'kind': 'out_of_reach', 'threshold': 82.5}]
+    assert summary('planner_local_skip', logged[0]) == '未调用 Planner · 本地预筛：闲聊达不到当前门槛 82.5'
+    # It does not use up the interval between Planner calls, and questions and requests are still judged.
+    await social.plan(store.get_scope(GROUP), say(store, '303', '这个副本怎么打'))
+    assert len(planner.calls) == 1
+    await social.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('text', ['在吗', '有人一起打本', '求一个攻略', '帮我看看这个报错', '这是谁画的', '什么时候开服', '明天几点集合',
+                                  '晚饭吃咖喱？', '請問要如何設定', 'anyone up for a run', 'please send the file'])
+async def test_questions_and_requests_are_judged_at_any_threshold(store, text):
+    planner = Planner()
+    social = SocialEngine(store, Settings('on', eagerness=0), planner)
+    await social.plan(store.get_scope(GROUP), say(store, '303', text))
+    assert len(planner.calls) == 1 and not events(store, 'planner_local_skip')
+    await social.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('config', [{'eagerness': 50}, {'eagerness': 30}, {'eagerness': 25, 'skip_out_of_reach': False}])
+async def test_remarks_are_judged_at_an_ordinary_threshold_or_with_the_switch_off(store, config):
+    planner = Planner()
+    social = SocialEngine(store, Settings('on', **config), planner)
+    await social.plan(store.get_scope(GROUP), say(store, '303', REMARK))
+    assert len(planner.calls) == 1 and not events(store, 'planner_local_skip')
+    await social.close()
+
+
+@pytest.mark.anyio
+async def test_a_group_behind_its_daily_minimum_still_has_remarks_judged(store, monkeypatch):
+    planner = Planner()
+    social = SocialEngine(store, Settings('on', eagerness=25), planner)
+    monkeypatch.setattr(social, 'daily_progress', lambda scope: {'target': 5, 'due': 2, 'said': 0})
+    await social.plan(store.get_scope(GROUP), say(store, '303', REMARK))
+    assert len(planner.calls) == 1
+    monkeypatch.setattr(social, 'daily_progress', lambda scope: {'target': 5, 'due': 2, 'said': 2})
+    await social.plan(store.get_scope(GROUP), say(store, '303', REMARK))
+    assert len(planner.calls) == 1 and len(events(store, 'planner_local_skip')) == 1
+    await social.close()
+
+
+@pytest.mark.anyio
+async def test_remarks_of_members_talking_with_the_bot_are_judged_at_a_high_threshold(store):
+    planner = Planner()
+    social = SocialEngine(store, Settings('on', eagerness=25), planner)
+    say(store, '505', '你看过这个没', name='小林', at_bot=True)
+    await social.plan(store.get_scope(GROUP), say(store, '505', REMARK, name='小林'))
+    assert len(planner.calls) == 1
+    social._participants[(GROUP, '606')] = __import__('time').monotonic()
+    await social.plan(store.get_scope(GROUP), say(store, '606', REMARK, name='阿青'))
+    assert len(planner.calls) == 2
+    social._speaker_relation = lambda scope, user_id: {'relation': '姐姐'} if user_id == '707' else None
+    await social.plan(store.get_scope(GROUP), say(store, '707', REMARK, name='小夏'))
+    assert len(planner.calls) == 3 and not events(store, 'planner_local_skip')
+    # In a merged batch one of them, or one question, is enough.
+    for first in (('505', REMARK), ('303', '这个副本怎么打')):
+        stored = [say(store, *first), say(store, '404', REMARK)]
+        await social.plan(store.get_scope(GROUP), dict(stored[-1], metadata=dict(
+            stored[-1]['metadata'], merged_message_ids=[m['id'] for m in stored])))
+    assert len(planner.calls) == 5 and not events(store, 'planner_local_skip')
+    await social.close()
+
+
+@pytest.mark.anyio
+async def test_a_remark_the_planner_may_react_to_is_judged_and_offered_once(store):
+    planner, offers = Planner(), []
+    social = SocialEngine(store, Settings('on', eagerness=25), planner)
+    choices = [((), None), (('赞',), None)]
+    social.quiet_offer_fn = lambda scope_id, message: offers.append(message['id']) or choices[len(offers) - 1]
+    await social.plan(store.get_scope(GROUP), say(store, '303', REMARK))
+    assert not planner.calls and len(offers) == 1
+    await social.plan(store.get_scope(GROUP), say(store, '303', REMARK))
+    assert len(planner.calls) == 1 and len(offers) == 2 and '赞' in planner.calls[0][0]['content']
+    await social.close()
+
+
+@pytest.mark.anyio
+async def test_shadow_marks_a_remark_that_would_be_out_of_reach(store):
+    planner = Planner()
+    social = SocialEngine(store, Settings('shadow', eagerness=25), planner)
+    await social.plan(store.get_scope(GROUP), say(store, '303', REMARK))
+    assert len(planner.calls) == 1 and not events(store, 'planner_local_skip')
+    marked = events(store, 'planner_timing')[0]
+    assert marked['local_filter'] == {'mode': 'shadow', 'kind': 'out_of_reach'}
+    assert '本地预筛（影子）：会跳过，闲聊达不到当前门槛' in summary('planner_timing', marked)
+    await social.close()
+
+
 @pytest.mark.anyio
 async def test_shadow_only_marks_the_planners_record_and_off_does_nothing(store):
     planner = Planner()
@@ -216,7 +322,7 @@ async def test_shadow_only_marks_the_planners_record_and_off_does_nothing(store)
 
 
 def test_statistics_count_skips_and_shadow_verdicts(store):
-    for kind in ('picture', 'reaction', 'picture'):
+    for kind in ('picture', 'out_of_reach', 'picture'):
         store.add_event('planner_local_skip', '本地预筛', scope_id=GROUP, outcome='skip', local_filter={'mode': 'on', 'kind': kind})
     for verdict in ({'mode': 'shadow', 'kind': 'symbols'}, {'mode': 'shadow', 'kind': 'picture'}, None):
         store.add_event('planner_timing', 'Planner 判断分阶段耗时', scope_id=GROUP, outcome='skip',
@@ -224,9 +330,9 @@ def test_statistics_count_skips_and_shadow_verdicts(store):
     decisions = activity(store, ALL_TIME)['decisions']
     assert decisions['planner_calls'] == 3                              # skipped batches never reached the Planner
     assert decisions['outcomes']['skip'] == 3
-    assert decisions['local_filter'] == {'mode': 'on', 'skipped': 3, 'would_skip': 2}
+    assert decisions['local_filter'] == {'mode': 'on', 'skipped': 3, 'out_of_reach': 1, 'would_skip': 2}
     assert activity(store, ('2999-01-01T00:00:00Z', '2999-01-02T00:00:00Z'))['decisions']['local_filter']['mode'] == 'off'
-    assert 'local_filter' in REASONS and '本地预筛' in REASONS['local_filter']
+    assert all('本地预筛' in REASONS[code] for code in ('local_filter', 'local_reach'))
 
 
 def test_the_statistics_page_shows_the_local_filter_line():
@@ -242,10 +348,12 @@ const body = source.slice(source.indexOf("function activityPanels"), source.inde
 const purposeNames = source.slice(source.indexOf("const purposeNames"), source.indexOf("function activityPanels"));
 const count = value => Number(value || 0).toLocaleString();
 const panels = new Function("e", "count", purposeNames + body + "; return activityPanels;")(e, count);
-const on = panels({decisions:{planner_calls:9,outcomes:{reply:0,skip:9,failed:0},local_filter:{mode:"on",skipped:4,would_skip:0}}});
+const on = panels({decisions:{planner_calls:9,outcomes:{reply:0,skip:9,failed:0},local_filter:{mode:"on",skipped:4,out_of_reach:0,would_skip:0}}});
+const reach = panels({decisions:{planner_calls:9,outcomes:{reply:0,skip:9,failed:0},local_filter:{mode:"on",skipped:9,out_of_reach:7,would_skip:0}}});
 const shadow = panels({decisions:{planner_calls:9,outcomes:{reply:0,skip:9,failed:0},local_filter:{mode:"shadow",skipped:0,would_skip:5}}});
 const off = panels({decisions:{planner_calls:9,outcomes:{},local_filter:{mode:"off"}}});
-if (!on.includes("本地预筛跳过 4 条")) { console.error("on line missing"); process.exit(1); }
+if (!reach.includes("本地预筛跳过 9 条消息（其中 7 条是达不到当前门槛的闲聊）")) { console.error("reach part missing"); process.exit(1); }
+if (!on.includes("本地预筛跳过 4 条消息，这些没有调用 Planner")) { console.error("on line missing"); process.exit(1); }
 if (!shadow.includes("本地预筛（影子）：5 条会被跳过")) { console.error("shadow line missing"); process.exit(1); }
 if (off.includes("本地预筛")) { console.error("off should show nothing"); process.exit(1); }
 '''

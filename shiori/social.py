@@ -102,7 +102,20 @@ _UNWANTED = re.compile(
 # Planner spoke on none of them. Anything with a question mark is kept, and
 # pictures are kept while image captions let the Planner see them.
 LOCAL_FILTER_MODES = ('off', 'shadow', 'on')
-LOCAL_FILTER_LABELS = {'picture': '只有图片或表情', 'symbols': '只有符号或数字', 'reaction': '只有一句短反应'}
+LOCAL_FILTER_LABELS = {'picture': '只有图片或表情', 'symbols': '只有符号或数字', 'reaction': '只有一句短反应',
+                       'out_of_reach': '当前门槛高于闲聊能得的分'}
+# Above this threshold, remarks of members the bot is not talking with are not
+# sent to the Planner (planner.skip_out_of_reach). Its scale keeps 70 and up
+# for unanswered questions and requests; on a live deployment over two weeks
+# no other remark counted for more than 72, and none of the 8,378 judged at a
+# threshold above 80 was answered. Anything worded like a question or a request still
+# goes to the Planner, so _ASKING is deliberately broad: a false match only
+# costs a call.
+REACH_THRESHOLD = 80.0
+_ASKING = re.compile(
+    r'[?？吗嗎嘛呢么麼谁誰哪啥咋求帮幫教]|怎样|怎樣|如何|多少|多久|多大|几[个個点次时天号]|为何|為何|是不是|有人|有没|有沒|有无|能不能|能否'
+    r'|可不可以|可否|会不会|會不會|要不要|请问|請問|想问|想問|问下|问一下|问问|推荐|推薦|救命'
+    r'|\b(?:how|what|why|who|where|when|which|anyone|help|please|pls)\b', re.IGNORECASE)
 _PLACEHOLDER = re.compile(r'\[[^\[\]\s]{1,12}\]')      # [图片], [动画表情], sticker names such as [猫想要]
 _SYMBOLS = re.compile(r'[\W\d_]+')
 _REPEATED = re.compile(r'(?:哈|嘿|嘻|呵|嘎|噗|h|w|草|6|啊|嗯|哦|噢|呜|唔)+', re.IGNORECASE)
@@ -711,14 +724,18 @@ class SocialEngine:
                    {x['id'] for x in self._safe_bot_records(scope_id, user_id, blocked)})
         return self._partners([x for x in records if x['id'] not in blocked], message, bot_ids)
 
-    def _local_filter(self, scope, message, cfg, partners=None):
-        """The local pre-filter's verdict for an unprompted batch: a kind from LOCAL_FILTER_LABELS, or None."""
+    def _local_filter(self, scope, message, cfg, partners=None, threshold=0.0):
+        """The local pre-filter's verdict for an unprompted batch: a kind from LOCAL_FILTER_LABELS, or None.
+        `threshold` is what a reply must score now; 0 leaves 'out_of_reach' out."""
         batch = self._batch_messages(scope['id'], message)
         # Only a picture that was (or is being) described can tell the Planner anything.
         captions = getattr(self, 'image_captions', None)
         described = (bool((cfg.get('image_captions') or {}).get('enabled')) and captions is not None
                      and any(captions.covers(item.get('id')) for item in batch))
         kind = local_filter_kind(batch, pictures_described=described) if batch else None
+        if not kind and batch and threshold > REACH_THRESHOLD and not any(
+                _ASKING.search(str(item.get('content') or '')) for item in batch):
+            kind = 'out_of_reach'
         if not kind:
             return None
         speakers = {str(item.get('user_id', '')) for item in batch} | {str(message.get('user_id', ''))}
@@ -1120,6 +1137,21 @@ class SocialEngine:
                 return accept('Planner 已关闭，按启用的直接触发回应', addressed=True, intent='回应当前直接请求')
             return decide('skip', 'Planner 已关闭且没有直接触发')
         unprompted = not explicit and not private and not replacement
+        offered = None
+        def offer_reactions(options):
+            """What an extension lets the Planner choose from if she stays silent; asked once per message."""
+            nonlocal offered
+            if offered is None:
+                offered = ((), None)
+                # A strict schema has no room for the extra field.
+                if self.quiet_offer_fn and not private and options.get('structured_output') != 'json_schema':
+                    offered = self.quiet_offer_fn(scope_id, message)
+            return offered
+        def filter_kind(options, partners=None):
+            reach = threshold if threshold is not None and options.get('skip_out_of_reach', True) else 0.0
+            kind = self._local_filter(scope, message, cfg, partners=partners, threshold=reach)
+            # The Planner also picks the emoji reaction, whatever the threshold.
+            return None if kind == 'out_of_reach' and offer_reactions(options)[0] else kind
         # While cooling down, capped or just after speaking, only a message
         # said to the bot may be answered. Only a member it was just talking
         # with can be saying something to it without @/quote/name, so others
@@ -1153,11 +1185,14 @@ class SocialEngine:
                 return decide('skip', 'Planner 连续失败后的短暂退避，本轮仅观察', semantic=False,
                               error_code='planner_backoff', retry_after_ms=round(remaining * 1000))
             if options.get('local_filter', 'on') == 'on' and not relation:
-                kind = self._local_filter(scope, message, cfg)
+                kind = filter_kind(options)
                 if kind:
+                    out_of_reach = kind == 'out_of_reach'
                     try:
-                        self.store.add_event('planner_local_skip', '本地预筛：没有可判断的内容，未调用 Planner', scope_id=scope_id,
-                                             outcome='skip', local_filter={'mode': 'on', 'kind': kind}, **self._plan_sources(message))
+                        self.store.add_event('planner_local_skip', '本地预筛：' + ('闲聊达不到当前门槛' if out_of_reach else '没有可判断的内容')
+                                             + '，未调用 Planner', scope_id=scope_id, outcome='skip',
+                                             local_filter={'mode': 'on', 'kind': kind, **({'threshold': threshold} if out_of_reach else {})},
+                                             **self._plan_sources(message))
                     except Exception:
                         pass  # A log line cannot change the decision.
                     return decide('skip', f'本地预筛：{LOCAL_FILTER_LABELS[kind]}，且不是在和机器人对话', semantic=False,
@@ -1228,7 +1263,7 @@ class SocialEngine:
         partner = str(user_id) in partners
         local_verdict = None
         if unprompted and planner_options.get('local_filter') == 'shadow':
-            kind = self._local_filter(scope, message, cfg, partners=partners)
+            kind = filter_kind(planner_options, partners)
             if kind:
                 local_verdict = {'mode': 'shadow', 'kind': kind}
         lines, current_from, current_to, partner_labels = self._timeline(
@@ -1315,13 +1350,11 @@ class SocialEngine:
                     and _value(current_scope, 'activity', 'balanced') == activity
                     and (explicit or private or (not _quiet(current_scope, self.settings) and _value(current_scope, 'activity', 'balanced') != 'quiet')))
         gate, reactions, reaction_note = None, (), ''
-        # A strict schema has no room for the extra field.
-        if self.quiet_offer_fn and not private and planner_options.get('structured_output') != 'json_schema':
-            reactions, quiet['run'] = self.quiet_offer_fn(scope_id, message)
-            if reactions:
-                reaction_note = ('另外再加一个字段reaction：如果这轮最后不说话，要不要给最新消息贴一个表情。只能从这些名字里选一个：'
-                                 + '、'.join(reactions) + '。像群里的人看到后随手一点那样，真的好笑、值得赞或需要安慰才选；'
-                                 '多数消息填空字符串，严肃、争执或看不懂的消息一律填空字符串。它不影响action和value。')
+        reactions, quiet['run'] = offer_reactions(planner_options)
+        if reactions:
+            reaction_note = ('另外再加一个字段reaction：如果这轮最后不说话，要不要给最新消息贴一个表情。只能从这些名字里选一个：'
+                             + '、'.join(reactions) + '。像群里的人看到后随手一点那样，真的好笑、值得赞或需要安慰才选；'
+                             '多数消息填空字符串，严肃、争执或看不懂的消息一律填空字符串。它不影响action和value。')
         with model_request_trace(deadline=deadline) as request_trace:
             response, stage = None, 'recall'
             mark_model_stage('recall')
@@ -2604,7 +2637,7 @@ class ConversationFlow:
                 if any(part in reason for part in ('没有直接触发', '主动接话已关闭')): code = 'passive_only'
                 elif '主动接话已达上限' in reason: code = 'proactive_limit'
                 elif '接话门槛' in reason: code = 'proactive_threshold'
-                elif '本地预筛' in reason: code = 'local_filter'
+                elif '本地预筛' in reason: code = 'local_reach' if decision.get('local_filter') == 'out_of_reach' else 'local_filter'
                 elif any(part in reason for part in ('静默时段', '安静模式')): code = 'quiet'
                 elif any(part in reason for part in ('冷却', '判断间隔')): code = 'cooldown'
                 elif '打断' in reason: code = 'interrupted'
