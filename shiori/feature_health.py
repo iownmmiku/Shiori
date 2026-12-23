@@ -28,7 +28,7 @@ RECOVERED = 10       # successes in a row that end an alert
 
 LABELS = {
     'chat': '生成回复', 'planner': '回复判断', 'gate': '群聊判断', 'image_caption': '图片描述',
-    'memory_extract': '记忆整理', 'memory_recheck': '记忆复核', 'jargon_learning': '黑话学习', 'expression_learning': '表达学习',
+    'memory_extract': '记忆整理', 'memory_recheck': '记忆复核', 'jargon_recheck': '黑话复核', 'jargon_learning': '黑话学习', 'expression_learning': '表达学习',
     'sticker_vision': '表情包识别', 'context_digest': '长对话整理', 'summary': '上下文整理',
     'topic_starter': '主动开话题', 'knowledge': '人格知识', 'schedule': '角色日程', 'schedule_diary': '角色日程',
     'schedule_adaptive': '角色日程', 'distillation': '人格蒸馏', 'persona_trial': '人格试聊',

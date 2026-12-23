@@ -22,6 +22,7 @@ from .timezones import (current_time_context, clock_instruction, ingress_times, 
                         message_time_context, message_time_label, message_time_reference, utc_timestamp)
 from .tools import calculate, read_public
 from .chat_prompts import relations_block, scene_block, speaker_relation
+from .jargon_recheck import JargonRecheck
 from .memory_recheck import INSTRUCTION_LIKE, MemoryRecheck
 from .relation_summary import RelationSummaries, relation_block
 from .links import LOOKBACK_SECONDS, LinkReader, find_links, link_note, page_host, page_material, page_urls
@@ -413,6 +414,7 @@ class ChatService:
         from .memory_consolidation import MemoryConsolidation
         self.memory_consolidation = MemoryConsolidation(self)
         self.memory_recheck = MemoryRecheck(self)
+        self.jargon_recheck = JargonRecheck(self)
         if getattr(self, 'character_schedule', None):
             self.character_schedule.reload()
 
@@ -2872,8 +2874,9 @@ class ChatService:
             await self.relation_summaries.close()
         if getattr(self, 'memory_consolidation', None):
             await self.memory_consolidation.close()
-        if getattr(self, 'memory_recheck', None):
-            await self.memory_recheck.close()
+        for name in ('memory_recheck', 'jargon_recheck'):
+            if getattr(self, name, None):
+                await getattr(self, name).close()
         if getattr(self,'runs',None):
             await self.runs.close()
         pending = set(self._jobs) | (self._active - {asyncio.current_task()})

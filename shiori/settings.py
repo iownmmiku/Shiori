@@ -120,7 +120,7 @@ DEFAULTS = {
     # pending_expire_days: unreviewed jargon candidates are dropped after this many days (0 keeps them).
     # pending_digest_days: remind the QQ administrators of the backlog this often (0 never).
     'language': {'learning_enabled':True,'group_isolation':False,'review_mode':'automatic',
-                 'pending_expire_days':0,'pending_digest_days':0},
+                 'pending_expire_days':0,'pending_digest_days':0,'recheck_enabled':False},
 }
 
 PROVIDER_DEFAULTS = dict(DEFAULTS['model'], id='', name='', enabled=True, tools=True, source_id='', model_type='')
@@ -245,7 +245,7 @@ def resolved_identity(config, scope=None):
 
 def resolve_model(config, purpose='chat', *, model_id=None):
     """Keep configured legacy routes; new task routes can inherit chat."""
-    aliases = {'jargon_learning': 'memory', 'expression_learning': 'memory', 'memory_extract': 'memory', 'relation_summary': 'memory', 'memory_consolidation': 'memory', 'memory_recheck': 'memory', 'context_digest': 'summary','knowledge':'summary','sticker_select':'planner'}
+    aliases = {'jargon_learning': 'memory', 'expression_learning': 'memory', 'memory_extract': 'memory', 'relation_summary': 'memory', 'memory_consolidation': 'memory', 'memory_recheck': 'memory', 'jargon_recheck': 'memory', 'context_digest': 'summary','knowledge':'summary','sticker_select':'planner'}
     route = aliases.get(purpose, purpose)
     route = route if route in ('planner','memory', 'gate', 'summary', 'distillation', 'embedding') else 'chat'
     provider_id = config.get('routing', {}).get(route, '') if model_id is None else model_id
@@ -765,8 +765,8 @@ class Settings:
             config_zone(updated)
             memory_policy=updated['memory']
             if memory_policy['review_mode'] not in ('automatic','manual'):raise ValueError('记忆审核模式须为 automatic 或 manual')
-            if type(memory_policy.get('recheck_enabled',False)) is not bool:raise ValueError('夜间复核开关须为布尔值')
             language=updated['language']
+            if any(type(section.get('recheck_enabled',False)) is not bool for section in (memory_policy,language)):raise ValueError('夜间复核开关须为布尔值')
             if type(language['learning_enabled']) is not bool or type(language['group_isolation']) is not bool:raise ValueError('黑话学习与隔离开关须为布尔值')
             if language['review_mode'] not in ('automatic','manual'):raise ValueError('黑话审核模式须为 automatic 或 manual')
             for key,high in (('pending_expire_days',365),('pending_digest_days',90)):

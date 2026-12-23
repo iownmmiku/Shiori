@@ -110,6 +110,7 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
             await chat.memory_lifecycle.start()
             await chat.relation_summaries.start()
             await chat.memory_recheck.start()
+            await chat.jargon_recheck.start()
             chat.memory.start_backfill()
             await chat.character_schedule.start()
             await topic_starter.start()
@@ -948,22 +949,25 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
             raise ValueError('请给出要撤销的合并编号')
         return await asyncio.to_thread(chat.memory_consolidation.revert, run_id)
 
-    # A second look at the memories that wait for approval (memory_recheck.py): every night, or now.
-    @app.get('/api/memory/recheck')
-    async def memory_recheck_state():
-        return await asyncio.to_thread(chat.memory_recheck.summary)
+    # A second look at the memories and the slang that wait for approval (recheck.py): every night, or now.
+    def recheck_routes(path, service):
+        @app.get(path, name=service.NAME + '_state')
+        async def recheck_state():
+            return await asyncio.to_thread(service.summary)
 
-    @app.post('/api/memory/recheck')
-    async def memory_recheck_start():
-        chat.memory_recheck.begin()
-        return {'ok': True}
+        @app.post(path, name=service.NAME + '_start')
+        async def recheck_start():
+            service.begin()
+            return {'ok': True}
 
-    @app.post('/api/memory/recheck/revert')
-    async def memory_recheck_revert(payload: dict = Body(...)):
-        run_id = payload.get('run_id')
-        if not isinstance(run_id, str) or not run_id.startswith('recheck-'):
-            raise ValueError('请给出要撤销的复核编号')
-        return await asyncio.to_thread(chat.memory_recheck.revert, run_id)
+        @app.post(path + '/revert', name=service.NAME + '_revert')
+        async def recheck_revert(payload: dict = Body(...)):
+            run_id = payload.get('run_id')
+            if not isinstance(run_id, str) or not run_id.startswith('recheck-'):
+                raise ValueError('请给出要撤销的复核编号')
+            return await asyncio.to_thread(service.revert, run_id)
+    recheck_routes('/api/memory/recheck', chat.memory_recheck)
+    recheck_routes('/api/jargon/recheck', chat.jargon_recheck)
 
     @app.get('/api/memories/{id}/conflicts')
     async def memory_conflicts(id: str):

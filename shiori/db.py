@@ -139,6 +139,14 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+def term_pattern(term: str) -> re.Pattern:
+    """Where a slang term occurs. ASCII letters/numbers need word boundaries; Chinese phrases match
+    naturally without requiring spaces between words."""
+    left = r"(?<![A-Za-z0-9_])" if term[0].isascii() and (term[0].isalnum() or term[0] == "_") else ""
+    right = r"(?![A-Za-z0-9_])" if term[-1].isascii() and (term[-1].isalnum() or term[-1] == "_") else ""
+    return re.compile(left + re.escape(term) + right, re.IGNORECASE)
+
+
 def message_fingerprint(record: dict) -> str:
     """Fingerprint source material without storing another copy of its text."""
     payload = {key: record.get(key) for key in ("id", "scope_id", "user_id", "role", "content", "created_at", "metadata")}
@@ -2036,14 +2044,9 @@ class Store:
                 continue
             if record.get("entry_type", "jargon") == "expression":
                 continue
-            term = record["term"]
-            # ASCII letters/numbers need word boundaries; Chinese phrases match
-            # naturally without requiring spaces between words.
-            left = r"(?<![A-Za-z0-9_])" if term[0].isascii() and (term[0].isalnum() or term[0] == "_") else ""
-            right = r"(?![A-Za-z0-9_])" if term[-1].isascii() and (term[-1].isalnum() or term[-1] == "_") else ""
-            match = re.search(left + re.escape(term) + right, text, flags=re.IGNORECASE)
+            match = term_pattern(record["term"]).search(text)
             if match:
-                matches.append((match.start(), -len(term), record))
+                matches.append((match.start(), -len(record["term"]), record))
         matches.sort(key=lambda item: (item[0], item[1], item[2]["id"]))
         return [record for _, _, record in matches[:limit]]
 

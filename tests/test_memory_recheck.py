@@ -215,7 +215,11 @@ async def test_a_chat_that_does_not_remember_is_left_alone(runtime):
     item = waiting(store, '小林真的在学钢琴')
     store.upsert_scope({'id': SCOPE, 'auto_memory': False})
     assert (await chat.memory_recheck.run())['total'] == 0 and not model.asked
-    assert states(store, item) == ['pending'] and chat.memory_recheck.summary()['waiting'] == 1
+    summary = chat.memory_recheck.summary()
+    assert states(store, item) == ['pending'] and (summary['waiting'], summary['closed']) == (0, 1)
+    chat.settings.data['paused'] = True                 # nothing is read then, but that says nothing about the chat
+    summary = chat.memory_recheck.summary()
+    assert (summary['waiting'], summary['closed']) == (1, 0)
 
 
 def rejected(status):
@@ -271,7 +275,7 @@ async def test_requests_stay_within_the_input_limit(runtime):
 @pytest.mark.anyio
 async def test_a_service_that_is_down_ends_the_run_and_decides_nothing(runtime, monkeypatch):
     store, chat, model = runtime
-    monkeypatch.setattr(memory_recheck, 'BATCH', 1)
+    monkeypatch.setattr(memory_recheck.MemoryRecheck, 'BATCH', 1)
     items = [waiting(store, f'小林真的喜欢第{n}首歌') for n in range(6)]
 
     def down(_blocks):
@@ -293,8 +297,8 @@ async def test_a_service_that_is_down_ends_the_run_and_decides_nothing(runtime, 
 @pytest.mark.anyio
 async def test_a_long_backlog_is_continued_newest_first(runtime, monkeypatch):
     store, chat, model = runtime
-    monkeypatch.setattr(memory_recheck, 'BATCH', 2)
-    monkeypatch.setattr(memory_recheck, 'CALLS_PER_RUN', 2)
+    monkeypatch.setattr(memory_recheck.MemoryRecheck, 'BATCH', 2)
+    monkeypatch.setattr(memory_recheck.MemoryRecheck, 'CALLS_PER_RUN', 2)
     items = [waiting(store, f'小林真的喜欢第{n}首歌') for n in range(6)]
     result = await chat.memory_recheck.run()
     assert (result['status'], result['approved']) == ('limit', 4)
@@ -386,8 +390,8 @@ async def test_only_one_run_at_a_time_and_none_while_paused(runtime):
 @pytest.mark.anyio
 async def test_the_nightly_loop_keeps_going_after_an_error(runtime, monkeypatch):
     store, chat, _model = runtime
-    monkeypatch.setattr(memory_recheck, 'FIRST_DELAY_SECONDS', 0)
-    monkeypatch.setattr(memory_recheck, 'INTERVAL_SECONDS', .01)
+    monkeypatch.setattr(memory_recheck.MemoryRecheck, 'FIRST_DELAY_SECONDS', 0)
+    monkeypatch.setattr(memory_recheck.MemoryRecheck, 'INTERVAL_SECONDS', .01)
     runs, enough = [], asyncio.Event()
 
     async def run(*, automatic):
