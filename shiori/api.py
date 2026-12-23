@@ -109,6 +109,7 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
             await chat.knowledge.start()
             await chat.memory_lifecycle.start()
             await chat.relation_summaries.start()
+            await chat.memory_recheck.start()
             chat.memory.start_backfill()
             await chat.character_schedule.start()
             await topic_starter.start()
@@ -946,6 +947,23 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
         if not isinstance(run_id, str) or not run_id.startswith('consolidation-'):
             raise ValueError('请给出要撤销的合并编号')
         return await asyncio.to_thread(chat.memory_consolidation.revert, run_id)
+
+    # A second look at the memories that wait for approval (memory_recheck.py): every night, or now.
+    @app.get('/api/memory/recheck')
+    async def memory_recheck_state():
+        return await asyncio.to_thread(chat.memory_recheck.summary)
+
+    @app.post('/api/memory/recheck')
+    async def memory_recheck_start():
+        chat.memory_recheck.begin()
+        return {'ok': True}
+
+    @app.post('/api/memory/recheck/revert')
+    async def memory_recheck_revert(payload: dict = Body(...)):
+        run_id = payload.get('run_id')
+        if not isinstance(run_id, str) or not run_id.startswith('recheck-'):
+            raise ValueError('请给出要撤销的复核编号')
+        return await asyncio.to_thread(chat.memory_recheck.revert, run_id)
 
     @app.get('/api/memories/{id}/conflicts')
     async def memory_conflicts(id: str):

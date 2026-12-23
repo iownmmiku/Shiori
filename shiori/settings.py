@@ -78,7 +78,8 @@ DEFAULTS = {
                'semantic_timeout_seconds':8, 'background_indexing':True,
                'foreground_semantic_timeout_seconds':3, 'query_cache_ttl_seconds':30,
                'query_cache_entries':64, 'vector_cache_mb':16,
-               'review_mode':'automatic','extraction_messages':6,'extraction_idle_seconds':180,'daily_extractions':60},
+               'review_mode':'automatic','extraction_messages':6,'extraction_idle_seconds':180,'daily_extractions':60,
+               'recheck_enabled':False},
     'planner': {'min_interval_ms':1200, 'daily_calls':300, 'daily_tokens':12000, 'max_age_ms':15000,
                 'group_batch_ms':1500,'group_batch_messages':4,
                 'proactive_max_replies':3,'proactive_window_seconds':600,'eagerness':50,
@@ -244,7 +245,7 @@ def resolved_identity(config, scope=None):
 
 def resolve_model(config, purpose='chat', *, model_id=None):
     """Keep configured legacy routes; new task routes can inherit chat."""
-    aliases = {'jargon_learning': 'memory', 'expression_learning': 'memory', 'memory_extract': 'memory', 'relation_summary': 'memory', 'memory_consolidation': 'memory', 'context_digest': 'summary','knowledge':'summary','sticker_select':'planner'}
+    aliases = {'jargon_learning': 'memory', 'expression_learning': 'memory', 'memory_extract': 'memory', 'relation_summary': 'memory', 'memory_consolidation': 'memory', 'memory_recheck': 'memory', 'context_digest': 'summary','knowledge':'summary','sticker_select':'planner'}
     route = aliases.get(purpose, purpose)
     route = route if route in ('planner','memory', 'gate', 'summary', 'distillation', 'embedding') else 'chat'
     provider_id = config.get('routing', {}).get(route, '') if model_id is None else model_id
@@ -764,6 +765,7 @@ class Settings:
             config_zone(updated)
             memory_policy=updated['memory']
             if memory_policy['review_mode'] not in ('automatic','manual'):raise ValueError('记忆审核模式须为 automatic 或 manual')
+            if type(memory_policy.get('recheck_enabled',False)) is not bool:raise ValueError('夜间复核开关须为布尔值')
             language=updated['language']
             if type(language['learning_enabled']) is not bool or type(language['group_isolation']) is not bool:raise ValueError('黑话学习与隔离开关须为布尔值')
             if language['review_mode'] not in ('automatic','manual'):raise ValueError('黑话审核模式须为 automatic 或 manual')

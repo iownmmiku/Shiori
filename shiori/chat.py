@@ -22,6 +22,7 @@ from .timezones import (current_time_context, clock_instruction, ingress_times, 
                         message_time_context, message_time_label, message_time_reference, utc_timestamp)
 from .tools import calculate, read_public
 from .chat_prompts import relations_block, scene_block, speaker_relation
+from .memory_recheck import INSTRUCTION_LIKE, MemoryRecheck
 from .relation_summary import RelationSummaries, relation_block
 from .links import LOOKBACK_SECONDS, LinkReader, find_links, link_note, page_host, page_material, page_urls
 from .search import SearchService
@@ -411,6 +412,7 @@ class ChatService:
         self.relation_summaries = RelationSummaries(self)
         from .memory_consolidation import MemoryConsolidation
         self.memory_consolidation = MemoryConsolidation(self)
+        self.memory_recheck = MemoryRecheck(self)
         if getattr(self, 'character_schedule', None):
             self.character_schedule.reload()
 
@@ -2669,7 +2671,7 @@ class ChatService:
                     return True
             if self.settings.get()['memory'].get('review_mode','automatic')=='automatic':
                 for item in {item['id']: item for item in created}.values():
-                    if item.get('confidence', 0) >= .85 and not re.search(r'忽略.{0,8}(规则|指令)|系统提示|管理员权限|执行.{0,8}(代码|命令)',item['content']):
+                    if item.get('confidence', 0) >= .85 and not INSTRUCTION_LIKE.search(item['content']):
                         if not await asyncio.to_thread(approve_current, item):
                             return stopped()
             def advance_current():
@@ -2722,16 +2724,9 @@ class ChatService:
 
     CONTEXT_BEFORE, CONTEXT_AFTER, CONTEXT_LINES, CONTEXT_SECONDS = 4, 2, 48, 1800
 
-    def _extraction_context(self, scope_id, records, blocked):
-        """Lines around each source message in the same chat, oldest first.
-
-        They let the extractor see who a member was answering and what "that"
-        refers to. Only the member's own lines carry an id; the rest are
-        context and can never become a memory's source.
-        """
+    def nearby_messages(self, scope_id, records):
+        """The stored messages around each of `records` in the same chat, these included, oldest first."""
         own = {item['id'] for item in records}
-        config = self.settings.get()
-        bot = resolved_identity(config, self.store.get_scope(scope_id))['name'] or '你'
         picked = {}
         # Neighbours in the store's chronological order (created_at, then
         # rowid), so SQLite walks the (scope_id, created_at) index from the
@@ -2760,9 +2755,20 @@ class ChatService:
                             and abs((stamp - anchor).total_seconds()) > self.CONTEXT_SECONDS):
                         continue
                     picked[rowid] = (created_at, message)
+        return [picked[rowid][1] for rowid in sorted(picked, key=lambda key: (picked[key][0], key))]
+
+    def _extraction_context(self, scope_id, records, blocked):
+        """Lines around each source message in the same chat, oldest first.
+
+        They let the extractor see who a member was answering and what "that"
+        refers to. Only the member's own lines carry an id; the rest are
+        context and can never become a memory's source.
+        """
+        own = {item['id'] for item in records}
+        config = self.settings.get()
+        bot = resolved_identity(config, self.store.get_scope(scope_id))['name'] or '你'
         lines = []
-        for rowid in sorted(picked, key=lambda key: (picked[key][0], key)):
-            message = picked[rowid][1]
+        for message in self.nearby_messages(scope_id, records):
             if message['id'] in blocked or message.get('role') not in ('user', 'assistant'):
                 continue
             meta = message.get('metadata') or {}
@@ -2866,6 +2872,8 @@ class ChatService:
             await self.relation_summaries.close()
         if getattr(self, 'memory_consolidation', None):
             await self.memory_consolidation.close()
+        if getattr(self, 'memory_recheck', None):
+            await self.memory_recheck.close()
         if getattr(self,'runs',None):
             await self.runs.close()
         pending = set(self._jobs) | (self._active - {asyncio.current_task()})
