@@ -12,11 +12,13 @@ from datetime import datetime, timezone
 from functools import partial
 from uuid import uuid4
 
+from .early_part import FirstPart, sends_early
 from .memory_recall import warm_wait
 from .reply_turn import ReplyTurn, writing
 from .settings import resolve_model, resolved_identity, resolved_debounce
 from .output import OutputLimitError, output_config, part_gap_seconds, split_output
 from .db import REJECTED_EVENT
+from .delivery import NOT_SENT, DeliveryLedger
 from .provider import (ProviderError, ProviderTimeoutError, ProviderConnectionError, ProviderRateLimitError, ProviderStreamError,
                        ProviderOutputBudgetError, ProviderContentFilterError, is_budget_exceeded,
                        model_request_trace, mark_model_stage, model_trace_snapshot)
@@ -2329,9 +2331,13 @@ class ConversationFlow:
         except Exception:
             pass  # Diagnostic writes must not discard an accepted request.
 
-    async def _write(self, batch, respond):
-        """One try at the reply: its result, or None when it was stopped to start over or to say nothing."""
+    async def _write(self, key, batch, respond, metadata):
+        """One try at the reply: its result, or None when it was stopped to start over or to say nothing.
+
+        With `send_early` its first message goes out from here while the rest is written (early_part.py).
+        """
         turn = ReplyTurn()
+        first = turn.first = FirstPart() if sends_early(self.settings.get(), self.store.get_scope(key[0])) else None
 
         async def run():
             with writing(turn):
@@ -2339,6 +2345,9 @@ class ConversationFlow:
         turn.task = asyncio.create_task(run())
         batch['turn'] = turn
         try:
+            if first is not None:
+                turn.task.add_done_callback(lambda _: first.close())
+                await self._send_first(key, batch, first, metadata)
             result = await turn.task
         except asyncio.CancelledError:
             if not turn.ending or asyncio.current_task().cancelling():
@@ -2349,8 +2358,78 @@ class ConversationFlow:
                 raise
             return None
         finally:
+            if not turn.task.done():        # stopped while the first message was on its way
+                turn.task.cancel()
+                await asyncio.gather(turn.task, return_exceptions=True)
             batch.update(turn=None, acted=turn.acted)
+            if first is not None and first.taken:
+                self._first_is_out(key[0], batch, first)
         return None if turn.ending else result
+
+    async def _send_first(self, key, batch, first, metadata):
+        """Send the first message of the reply being written once it is complete. Returns when it is out,
+        and when it is not to go out before the rest: the finished reply is then sent as usual."""
+        scope_id, user_id = key
+        lock = self._output_locks[scope_id]
+        current = lambda: self._may_answer(scope_id, user_id, batch)
+        while True:
+            await first.changed.wait()
+            if first.state != 'ready':
+                return
+            await lock.acquire()
+            try:
+                if first.state != 'ready':
+                    continue        # the reply is finished, or this answer was given up meanwhile
+                room = self.send_room(scope_id) if self.send_room else None
+                try:
+                    allowed = (room is None or room > 1) and current() and first.check()
+                except (KeyError, ValueError):
+                    allowed = False
+                if not allowed:
+                    first.close()
+                    return
+                first.take()
+                social = getattr(self.chat, 'social', None) or self._fallback
+                social.begin_delivery(scope_id, user_id, batch.get('generation'))
+                batch.update(delivery_started=True, logical_message_id=first.message_id, total_parts=1)
+                delivered = False
+                try:
+                    delivered = await self.emit(scope_id, first.text, dict(metadata, assistant_message_id=first.message_id,
+                                                                          output_part={'index': 1, 'total': None},
+                                                                          send_current=current))
+                except Exception as exc:
+                    self.store.add_exception('qq_delivery', '回复的第一条发送出错，送达状态未知', exc, scope_id=scope_id,
+                                             assistant_message_id=first.message_id)
+                finally:
+                    first.settle(delivered)
+                if delivered:
+                    batch.update(confirmed_parts=1, output_started=True, first_sent=datetime.now(timezone.utc))
+                    social._last_reply[scope_id] = time.monotonic()
+                    first.hold(lock)
+                return
+            finally:
+                if not first.holding(lock):
+                    lock.release()
+
+    @staticmethod
+    def _said_first(batch):
+        """The beginning of this reply is in the chat: a notice that it failed would only confuse."""
+        return batch.get('first') is not None and batch['first'].said
+
+    def _first_is_out(self, scope_id, batch, first):
+        """The rest follows it; and what was said stays in the chat's history even when there is no rest."""
+        batch['first'] = first
+        if first.sent_at is not None:
+            batch['early_ms'] = round((time.monotonic() - first.sent_at) * 1000, 1)
+        if first.stored or not first.said:
+            return
+        if not first.delivered:
+            batch.update(outcome='unknown', suppression_reason='delivery_unconfirmed')
+        try:
+            first.store_said()
+        except Exception as exc:
+            self.store.add_exception('qq_error', '已经发出的第一条没有存进聊天记录', exc, scope_id=scope_id,
+                                     assistant_message_id=first.message_id)
 
     def withdraw(self, scope_id, message_id):
         """A message was taken back: take it out of everything that has not gone out yet.
@@ -2843,12 +2922,21 @@ class ConversationFlow:
     async def _emit_chunks(self, scope_id, user_id, text, metadata, batch, reply_parts=None):
         # A group's multipart replies remain readable and queued proactive plans
         # must recheck cooldown after the previous reply has actually arrived.
+        first = batch.get('first')
+        if first is not None and first.keep_holding():
+            try:
+                return await self._emit_chunks_locked(scope_id, user_id, text, metadata, batch, reply_parts)
+            finally:
+                first.release()
         async with self._output_locks[scope_id]:
             return await self._emit_chunks_locked(scope_id, user_id, text, metadata, batch, reply_parts)
 
     async def _emit_chunks_locked(self, scope_id, user_id, text, metadata, batch, reply_parts=None):
         scope = self.store.get_scope(scope_id)
         options = output_config(self.settings.get(), scope)
+        first = batch.get('first')      # out already, while the rest was written
+        if first is not None:
+            text, reply_parts = '\n\n'.join(reply_parts[1:]), reply_parts[1:]
         parts = split_output(text, self.settings.get(), scope, reply_parts=reply_parts)
         room = self.send_room(scope_id) if self.send_room and parts else None
         if room is not None and len(parts) > max(1, room):
@@ -2859,11 +2947,12 @@ class ConversationFlow:
                                  original_parts=len(parts), total_parts=keep + 1, room=room,
                                  assistant_message_id=batch.get('logical_message_id'))
             parts = parts[:keep] + ['\n'.join(parts[keep:])]
+        if first is not None:
+            parts.insert(0, first.text)
         batch['total_parts'] = len(parts)
         if not parts:
             self._record_suppression(scope_id, user_id, batch, stage='before_delivery', reason='output_empty_after_filter')
             return False
-        from .delivery import NOT_SENT, DeliveryLedger
         ledger=DeliveryLedger(self.store)
         # The receipt fingerprints every message the reply drew on. A long
         # private chat cites over a thousand earlier messages (tens of MB of
@@ -2873,31 +2962,37 @@ class ConversationFlow:
         confirmed = 0
         current = lambda: self._may_answer(scope_id, user_id, batch)
         for index, part in enumerate(parts, 1):
-            if index > 1 and (gap := part_gap_seconds(options, part)):
-                await asyncio.sleep(gap)
-            if self.pace:
-                await self.pace(scope_id)  # eligibility is checked after the wait
-            if not self._may_answer(scope_id, user_id, batch):
-                self._record_suppression(scope_id, user_id, batch, stage='before_part')
-                self.store.add_event('qq_output', '输出期间权限、来源或请求已变化，停止剩余分段',
-                                     scope_id=scope_id, confirmed_parts=confirmed, total_parts=len(parts),
-                                     assistant_message_id=batch.get('logical_message_id'), stopped_part=index,
-                                     reason=batch.get('suppression_reason'))
-                return False
-            if not batch.get('delivery_started'):
-                (getattr(self.chat, 'social', None) or self._fallback).begin_delivery(scope_id, user_id, batch.get('generation'))
-                batch['delivery_started'] = True
-            if receipt:
-                receipt['parts'][index-1]['status']='sending';ledger.save(receipt)
-            try:
-                delivered = await self.emit(scope_id, part, dict(metadata, assistant_message_id=batch.get('logical_message_id'),
-                                                                output_part={'index': index, 'total': len(parts)},
-                                                                send_current=current))
-            except BaseException:
-                batch.update(outcome='unknown', suppression_reason='delivery_exception')
+            if first is not None and index == 1:
+                delivered = first.delivered     # only the record of it is missing
+            else:
+                gap = part_gap_seconds(options, part) if index > 1 else 0
+                if first is not None and index == 2:
+                    gap -= time.monotonic() - first.sent_at     # the rest was being written meanwhile
+                if gap > 0:
+                    await asyncio.sleep(gap)
+                if self.pace:
+                    await self.pace(scope_id)  # eligibility is checked after the wait
+                if not self._may_answer(scope_id, user_id, batch):
+                    self._record_suppression(scope_id, user_id, batch, stage='before_part')
+                    self.store.add_event('qq_output', '输出期间权限、来源或请求已变化，停止剩余分段',
+                                         scope_id=scope_id, confirmed_parts=confirmed, total_parts=len(parts),
+                                         assistant_message_id=batch.get('logical_message_id'), stopped_part=index,
+                                         reason=batch.get('suppression_reason'))
+                    return False
+                if not batch.get('delivery_started'):
+                    (getattr(self.chat, 'social', None) or self._fallback).begin_delivery(scope_id, user_id, batch.get('generation'))
+                    batch['delivery_started'] = True
                 if receipt:
-                    receipt['parts'][index-1]['status']='unknown';ledger.save(receipt)
-                raise
+                    receipt['parts'][index-1]['status']='sending';ledger.save(receipt)
+                try:
+                    delivered = await self.emit(scope_id, part, dict(metadata, assistant_message_id=batch.get('logical_message_id'),
+                                                                    output_part={'index': index, 'total': len(parts)},
+                                                                    send_current=current))
+                except BaseException:
+                    batch.update(outcome='unknown', suppression_reason='delivery_exception')
+                    if receipt:
+                        receipt['parts'][index-1]['status']='unknown';ledger.save(receipt)
+                    raise
             refused = delivered is NOT_SENT
             if receipt:
                 # A refused part never arrived, so it stays resumable.
@@ -2919,6 +3014,7 @@ class ConversationFlow:
             batch['confirmed_parts']=confirmed
             batch['output_started'] = True
             if confirmed == 1:
+                batch.setdefault('first_sent', datetime.now(timezone.utc))
                 (getattr(self.chat, 'social', None) or self._fallback)._last_reply[scope_id] = time.monotonic()
         return bool(parts)
 
@@ -2964,7 +3060,7 @@ class ConversationFlow:
                 respond = partial(self.chat.respond_group, scope_id, entries, metadata=metadata)
             else:
                 respond = partial(self.chat.respond, scope_id, user_id, text, images=images, metadata=metadata)
-            result = await self._write(batch, respond)
+            result = await self._write(key, batch, respond, metadata)
             if batch.get('withdrawn'):
                 batch['extension_jobs'] = requested_jobs(result or {})
                 self._record_suppression(scope_id, user_id, batch, stage='during_generation', reason='message_recalled')
@@ -2991,7 +3087,7 @@ class ConversationFlow:
                 result, metadata, ids = written
                 batch['extension_jobs'] = requested_jobs(result)
                 batch['chat_timings'] = dict(result.get('timings') or {})
-                batch['logical_message_id'] = result.get('message_id')
+                batch['logical_message_id'] = result.get('message_id') or batch.get('logical_message_id')
                 batch['outcome'] = 'generated' if result.get('reply') else 'failed'
                 try:
                     batch['reply_message'] = self.store.get_message(batch['logical_message_id'])
@@ -3020,7 +3116,8 @@ class ConversationFlow:
                             self.store.add_event('qq_delivery', '群聊回复被平台拒收，未送达' if batch.get('outcome') == 'not_sent'
                                                  else '群聊回复未确认送达', scope_id=scope_id, message_id=result.get('message_id'),
                                                  reason=batch.get('suppression_reason', 'delivery_unconfirmed'))
-                elif not result.get('reply') and not result.get('output_filtered') and self._may_answer(scope_id, user_id, batch):
+                elif (not result.get('reply') and not result.get('output_filtered') and not self._said_first(batch)
+                        and self._may_answer(scope_id, user_id, batch)):
                     batch['suppression_reason'] = 'empty_reply'
                     if self.diagnose:
                         self.diagnose('reply_empty', scope_id=scope_id, user_id=user_id, stage='failed')
@@ -3036,12 +3133,15 @@ class ConversationFlow:
                 self._record_suppression(scope_id, user_id, batch, stage='cancelled', reason='cancelled')
             raise
         except Exception as exc:
+            if batch.get('first') is not None:
+                batch['first'].release()        # the notice needs the lock
             if batch.get('outcome') != 'unknown':
                 batch.update(outcome='failed', suppression_reason='reply_exception')
             if self.diagnose:
                 self.diagnose('reply_failed', scope_id=scope_id, user_id=user_id, stage='failed')
             self.store.add_exception('social_error', '群聊回复未完成，请检查模型与连接', exc, scope_id=scope_id)
-            if batch.get('explicit') and batch.get('entries') and self._may_answer(scope_id, user_id, batch):
+            if (batch.get('explicit') and batch.get('entries') and not self._said_first(batch)
+                    and self._may_answer(scope_id, user_id, batch)):
                 entry = batch['entries'][-1]
                 await self._emit_failure(scope_id, user_id, _failure_feedback(exc), entry['message'],
                                          batch.get('generation'), entry['metadata'], batch.get('identity'))
@@ -3051,8 +3151,11 @@ class ConversationFlow:
             except Exception as withdraw_error:
                 self.store.add_exception('social_error', '被拒绝的消息未能移出对话', withdraw_error, scope_id=scope_id)
         finally:
+            if batch.get('first') is not None:
+                batch['first'].release()
             if batch.get('window') is not None:
-                batch['window']['answered'] = bool(batch.get('confirmed_parts') or batch.get('acted')) or batch.get('outcome') in ('delivered', 'unknown')
+                batch['window']['answered'] = (bool(batch.get('confirmed_parts') or batch.get('acted')) or self._said_first(batch)
+                                               or batch.get('outcome') in ('delivered', 'unknown'))
             self._drop_jobs(batch)
             timing = {'debounce_ms': batch.get('debounce_ms', 0), 'flow_ms': round((time.monotonic() - started) * 1000, 1),
                       'planner_ms': batch.get('planner', {}).get('planner_ms', 0),
@@ -3077,6 +3180,10 @@ class ConversationFlow:
                     pass
             if arrivals:
                 timing['ingress_to_complete_ms'] = round(max(0, (datetime.now(timezone.utc) - min(arrivals)).total_seconds() * 1000), 1)
+                if batch.get('first_sent'):
+                    timing['ingress_to_first_ms'] = round(max(0, (batch['first_sent'] - min(arrivals)).total_seconds() * 1000), 1)
+            if batch.get('early_ms') is not None:
+                timing['early_ms'] = batch['early_ms']      # how long before the last word the first message was out
             try:
                 self.store.add_event('qq_reply_timing', 'QQ 本轮文字回复耗时', scope_id=scope_id, **timing)
             except Exception:

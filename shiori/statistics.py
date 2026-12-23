@@ -71,7 +71,7 @@ def activity(store, params):
         replies = connection.execute(
             'SELECT ' + ','.join(path % key for key in (
                 'ingress_to_complete_ms', 'flow_ms', 'planner_ms', 'chat_timings.memory_recall_ms', 'chat_timings.context_ms',
-                'chat_timings.reply_model_ms', 'text_delivery_ms', 'debounce_ms', 'chat_timings.first_token_ms'))
+                'chat_timings.reply_model_ms', 'text_delivery_ms', 'debounce_ms', 'chat_timings.first_token_ms', 'ingress_to_first_ms'))
             + " FROM events WHERE kind='qq_reply_timing' AND created_at>=? AND created_at<? ORDER BY created_at DESC LIMIT 2000",
             params).fetchall()
         decisions = connection.execute(
@@ -82,7 +82,7 @@ def activity(store, params):
         unwanted = connection.execute(
             "SELECT COUNT(*) FROM events WHERE kind='planner_feedback' AND created_at>=? AND created_at<?", params).fetchone()[0]
     waits = [total - flow for total, flow, *_ in replies if isinstance(total, (int, float)) and isinstance(flow, (int, float))]
-    columns = list(zip(*replies)) if replies else [[]] * 9
+    columns = list(zip(*replies)) if replies else [[]] * 10
     outcome = {'reply': 0, 'skip': 0, 'failed': 0, 'cancelled': 0}
     screen = {'mode': 'off', 'judged': 0, 'screened': 0, 'failed': 0}
     # `out_of_reach` is the part of `skipped` that could not have reached a high threshold.
@@ -120,7 +120,7 @@ def activity(store, params):
             'replies': {'count': len(replies), 'median_ms': {
                 'total': _median(columns[0]), 'wait': _median(waits), 'planner': _median(columns[2]), 'memory': _median(columns[3]),
                 'context': _median(columns[4]), 'model': _median(columns[5]), 'delivery': _median(columns[6]),
-                'debounce': _median(columns[7]), 'first_token': _median(columns[8])}},
+                'debounce': _median(columns[7]), 'first_token': _median(columns[8]), 'first': _median(columns[9])}},
             'decisions': {'planner_calls': planner_calls, 'outcomes': outcome, 'prescreen': screen, 'local_filter': local,
                           'unprompted_replies': unprompted, 'unwanted_replies': int(unwanted)}}
 

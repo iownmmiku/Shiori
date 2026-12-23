@@ -136,18 +136,19 @@ async def _response_stream(client, url, payload, headers, *, filtered):
 
 
 async def receive_chat(client, url, payload, headers, *, first_token_seconds=90, idle_seconds=None, check=None, on_event=None,
-                       on_first=None):
+                       on_first=None, early=None):
+    """`early` (early_part.FirstPart) hears the answer's text as it comes, and when none of it may be used on its own."""
     try:
         async with asyncio.timeout(first_token_seconds) as first_watch:
             return await _receive_chat(client, url, payload, headers, first_token_seconds=first_token_seconds,
                                        idle_seconds=idle_seconds, check=check, first_watch=first_watch, on_event=on_event,
-                                       on_first=on_first)
+                                       on_first=on_first, early=early)
     except TimeoutError as exc:
         raise httpx.ReadTimeout('模型首个有效内容等待超时') from exc
 
 
 async def _receive_chat(client, url, payload, headers, *, first_token_seconds, check, first_watch, on_event, idle_seconds=None,
-                        on_first=None):
+                        on_first=None, early=None):
     started, first_token_ms = time.monotonic(), None
     content_filtered = False
     async with _response_stream(client, url, payload, headers, filtered=lambda: content_filtered) as response:
@@ -268,6 +269,11 @@ async def _receive_chat(client, url, payload, headers, *, first_token_seconds, c
                         raise ValueError()
                     if _complete_usage(item['usage']) or not _complete_usage(usage):
                         usage = item['usage']
+                if early is not None:
+                    if content_filtered or saw_tools:
+                        early.stop()
+                    elif preview_text:
+                        early.feed(''.join(preview_text))
                 if on_event and not content_filtered:
                     callback_running = True
                     if check:

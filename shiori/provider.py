@@ -24,6 +24,7 @@ from .timezones import day_bounds, refresh_dispatch_time
 from .model_stream import (receive_chat, StreamStalledError, ModelStreamError, IncompleteModelStreamError, UpstreamStreamError,
                            usage_token_count, preserve_completed_body)
 from .chat_preview import emit_preview, preview_active
+from .early_part import listener, plain_answer
 from .reply_turn import reply_begun
 from .timing import add_duration, first_token
 
@@ -494,6 +495,7 @@ class Provider:
         self._scheduler = _ModelScheduler(self)
         self._reservations = {}
         self._health = {}
+        self._plain_writers = set()     # (connection, model) whose last answer had no thoughts in it (early_part.py)
         # alerts.py listens here: (model id, name, succeeded, reason).
         self.on_model_result = None
         # feature_health.py listens here: (purpose, None or the error the call ended with).
@@ -801,6 +803,7 @@ class Provider:
                 if item and item.get('enabled', True) and provider_id != primary.get('id'):
                     candidates.append(item)
         last_error = None
+        early = listener() if purpose == 'chat' else None
         image_request = any(isinstance(m.get('content'), list) and any(p.get('type') == 'image_url' for p in m['content'] if isinstance(p, dict)) for m in messages)
         for index, candidate in enumerate(candidates):
             if purpose == 'chat': emit_preview('reset')
@@ -867,8 +870,8 @@ class Provider:
                     if state['failures'] >= 2:
                         state['until'] = time.monotonic() + 30
                 last_error = exc
-                if not exc.retryable:
-                    raise
+                if not exc.retryable or early is not None and early.taken:
+                    raise       # or its first message is in the chat: no other answer may follow that
                 continue
             state.update(failures=0, last_error='', last_success_at=datetime.now(timezone.utc).isoformat(), until=0)
             if config is None:
@@ -985,6 +988,9 @@ class Provider:
         started = time.monotonic()
         record, dispatched, ttft_ms = None, False, None
         previewed = False
+        early, writer = listener() if purpose == 'chat' else None, (cfg.get('id', 'default'), cfg['model'])
+        if early is not None:
+            early.start(writer in self._plain_writers)
         def preview(kind, text):
             nonlocal previewed
             try:
@@ -1018,7 +1024,7 @@ class Provider:
                                 idle_seconds=first_token_seconds if uncertain_fallback else max(first_token_seconds, FIRST_TOKEN_DEFAULT_SECONDS),
                                 first_token_seconds=first_token_seconds, check=lambda: self._check_send(before_send),
                                 on_event=preview if purpose == 'chat' and preview_active() else None,
-                                on_first=reply_begun if purpose == 'chat' else None)
+                                on_first=reply_begun if purpose == 'chat' else None, early=early)
                         else:
                             response = await client.post(url, json=payload, headers=headers)
                         mark_model_stage('response')
@@ -1197,12 +1203,16 @@ class Provider:
                 raise ProviderOutputBudgetError(usage=record,retryable=safe_fallback)
             if not str(content).strip() and not message.get('tool_calls'):
                 raise ProviderError('模型已正常结束但没有返回正文；用量已记录，请检查模型参数与任务路由')
+            if purpose == 'chat' and not message.get('tool_calls'):
+                (self._plain_writers.add if plain_answer(str(content)) else self._plain_writers.discard)(writer)
             if purpose == 'chat' and preview_active():
                 if message.get('tool_calls'): preview('reset', '')
                 elif not previewed and content: preview('delta', str(content))
             return {'content': str(content), 'tool_calls': message.get('tool_calls') or [], 'message': message,
                     'usage': record, 'finish_reason': finish_reason}
         finally:
+            if early is not None:
+                early.stop()        # complete or broken off; the caller goes on from here
             await asyncio.shield(self._settle(reservation, record, uncertain=dispatched and record is None,
                                             termination_reason=_request_termination(sys.exception())))
 

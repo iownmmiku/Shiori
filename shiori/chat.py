@@ -15,7 +15,7 @@ from collections import defaultdict
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
-from .provider import ProviderError, input_size
+from .provider import ProviderContentFilterError, ProviderError, input_size
 from .timing import TurnTiming, measure, timed, timed_lock
 from .timeparse import parse_due, calendar_fields, format_due
 from .timezones import (current_time_context, clock_instruction, ingress_times, message_anchor,
@@ -44,7 +44,8 @@ from .mood import MODEL_MAX_TOKENS as MOOD_MAX_TOKENS, Mood, appraise as apprais
 from .output import (strip_context_labels, strip_memory_citations, strip_reasoning_blocks,
                      model_reply_parts, generation_instructions, output_config, prepare_reply)
 from .chat_preview import preview_filter
-from .reply_turn import reply_acted, reply_begun
+from .early_part import first_message, listening
+from .reply_turn import first_part, reply_acted, reply_begun
 
 
 _GROUP_REQUEST = ContextVar('shiori_group_request', default=None)
@@ -849,6 +850,10 @@ class ChatService:
                 self._capture_schedule_material(message)
                 return dict(direct, reply_parts=reply_parts, message_id=message['id'], memories=[], jargon=[], usage=None,
                             output_filtered=adjusted.get('output_filtered', False), output_adjustment=adjusted.get('output_adjustment', {}))
+            first = first_part()    # to be sent while the model still writes the rest (early_part.py), else None
+            if first is not None and command_result:
+                first.close()       # the command's result comes before anything the model says
+                first = None
             links = self._turn_links(scope, user_id, text, metadata, originals)
             reading = asyncio.ensure_future(self.links.pages(links)) if links else None
             try:
@@ -952,21 +957,62 @@ class ChatService:
                             and (not manifest.get('knowledge_refs') or latest_scope.get('use_persona_knowledge',True))
                             and latest_scope.get('persona_id','default') == scope.get('persona_id','default')
                             and resolved_identity(self.settings.get(), latest_scope) == identity_snapshot)
+                def spoken(content):
+                    """What the model says, without thoughts, memory citations and copied labels."""
+                    return strip_context_labels(strip_memory_citations(strip_reasoning_blocks(content), versions, user_text=text),
+                                                user_text=text).strip()
+
+                def store_reply(reply, reply_parts, *, job_ids, **more):
+                    stored_sources, stored_versions, stored_jargon = _direct_provenance(
+                        context, current_ids, manifest['message_ids'], versions, jargon_versions,
+                        recalled_memories={x['id'] for x in memories}, recalled_jargon={x['id'] for x in jargon + expressions})
+                    message = self.store.add_message(scope_id, 'assistant', 'assistant', reply, source_ids=current_ids, reply_parts=reply_parts, job_ids=job_ids,
+                                                     record_id=first.message_id if first is not None else None,
+                                                     flow_trace_id=metadata.get('flow_trace_id'), provenance='direct',
+                                                     context_source_ids=stored_sources, memory_ids=[x['id'] for x in memories],
+                                                     jargon_ids=[x['id'] for x in jargon], expression_ids=[x['id'] for x in expressions], memory_versions=stored_versions, jargon_versions=stored_jargon,
+                                                     knowledge_refs=manifest.get('knowledge_refs', {}), persona_id=scope.get('persona_id', 'default'), actions=actions,
+                                                     **more)
+                    if first is not None:
+                        first.stored = True
+                    self._capture_schedule_material(message)
+                    return message
+
+                def cut(written):
+                    found = first_message(spoken(written), self.settings.get(), scope)
+                    # A tool call written out at its end is carried out, not said.
+                    return None if found and _trailing_tool_calls(found[0], tools or [])[1] else found
+
+                def broken_off(exc):
+                    """A failed request whose reply is in the chat already: what it had finished, None when there is no more to use."""
+                    if (first is None or not first.close() or getattr(exc, 'local', False)
+                            or isinstance(exc, ProviderContentFilterError) or not spoken(first.finished())):
+                        return None
+                    self.store.add_exception('qq_output', '第一条发出后模型中断，回复到已经写完的段落为止', exc, scope_id=scope_id,
+                                             assistant_message_id=first.message_id)
+                    return {'content': first.finished(), 'tool_calls': [], 'usage': None}
+
+                if first is not None:
+                    first.cut, first.check = cut, before_send
+                    first.store_said = lambda: store_reply(first.text, [first.text], job_ids=[], cut_short=True,
+                                                           delivery_status='confirmed' if first.delivered else 'unknown')
                 tool_chars = 0
                 tool_steps = max(1, min(30, self.settings.get().get('computer', {}).get('max_steps', 12))) if local_turn else 3
                 tool_budget = min(240000, tool_steps * 12000) if local_turn else 18000
                 try:
-                    with measure('reply_model_ms'), preview_filter(versions, user_text=text, output_options=output_config(self.settings.get(), scope)):
+                    with (measure('reply_model_ms'), listening(first),
+                          preview_filter(versions, user_text=text, output_options=output_config(self.settings.get(), scope))):
                         result, messages = await self._complete_reply(
                             messages, len(images), manifest.get('text_only'), image_block,
                             tools=tools, scope_id=scope_id, before_send=before_send)
-                except ProviderError:
-                    if not command_result:
+                except ProviderError as exc:
+                    result = broken_off(exc)
+                    if not result and not command_result:
                         raise
                     # A failed chat continuation must not conceal successful
                     # commands or encourage the caller to replay their effects.
-                    result = {'content': '其余聊天回复暂未完成；上面的命令结果已经保存，不需要重复执行。',
-                              'tool_calls': [], 'usage': None}
+                    result = result or {'content': '其余聊天回复暂未完成；上面的命令结果已经保存，不需要重复执行。',
+                                        'tool_calls': [], 'usage': None}
                 reply_begun()   # also for a service that does not stream
                 required_request = tuple(messages[-2:] if metadata.get('reference_attachments') else messages[-1:])
                 current_request = messages[-1]
@@ -1089,18 +1135,20 @@ class ChatService:
                                                           required=(*required_request, *messages[current_index:]))
                         except ValueError as exc:
                             raise ProviderError(str(exc)) from exc
-                        with measure('reply_model_ms'), preview_filter(versions, user_text=text, output_options=output_config(self.settings.get(), scope)):
+                        with (measure('reply_model_ms'), listening(first),
+                              preview_filter(versions, user_text=text, output_options=output_config(self.settings.get(), scope))):
                             result = await self.provider.complete(messages, tools=reply_tools, scope_id=scope_id, before_send=before_send)
-                    except ProviderError:
+                    except ProviderError as exc:
+                        if finished := broken_off(exc):
+                            result = finished
+                            break
                         if _only_queued(actions, self._queued_tools()):
                             self.extensions.discard_actions(actions)
                             raise
                         result = {'content':'模型未能继续整理答复。已执行的工具结果保留在下方和 MCP 调用记录中，请核对后再决定下一步；不会自动重跑。', 'tool_calls':[], 'usage':usage}
                         break
                     usage = result['usage']
-                content = strip_reasoning_blocks(result.get('content'))
-                reply = strip_context_labels(strip_memory_citations(content, versions, user_text=text),
-                                             user_text=text).strip()
+                reply = spoken(result.get('content'))
                 if not local_turn and reply_tools and scope_id.startswith(_STICKER_SCOPES):
                     reply, text_calls = _trailing_tool_calls(reply, reply_tools)
                     for name, args in text_calls:
@@ -1138,6 +1186,9 @@ class ChatService:
                 if (changed or resolved_identity(self.settings.get(), current) != identity_snapshot
                         or bool(context_cfg.get('enabled')) != bool(self.settings.get().get('context', {}).get('enabled'))
                         or any(scope.get(key) != current.get(key) for key in ('persona_id', 'dictionary_use', 'dictionary_understand', 'expression_use', 'context_compress', 'allow_tools','use_persona_knowledge'))):
+                    if first is not None and first.close():
+                        self.extensions.discard_actions(actions)
+                        return self._interrupted(actions)       # its beginning is in the chat already
                     if not _only_queued(actions, self._queued_tools()):
                         raise ValueError('执行过程中记忆或词典已变更，工具结果已保存，请查看记录后重新提问；不会自动重复执行。')
                     self.extensions.discard_actions(actions)   # the turn starts over and may ask again
@@ -1150,8 +1201,15 @@ class ChatService:
                         scope = current
                         continue
                     raise ValueError('上下文持续变更，本次回复已停止，请重新发送。')
-                adjusted = prepare_reply(reply, self.settings.get(), current) if generated_reply else {
-                    'reply': reply, 'reply_parts': model_reply_parts(reply, self.settings.get(), current)}
+                if first is not None and first.close():
+                    rest, follows = first.rest(reply)
+                    if not follows and generated_reply and first.request == first.requests:
+                        self.store.add_event('qq_output', '先发出的第一条与写完的回复对不上，写完的回复照常全部发送', scope_id=scope_id,
+                                             assistant_message_id=first.message_id)
+                    adjusted = first.whole(rest, self.settings.get(), current, generated=generated_reply)
+                else:
+                    adjusted = prepare_reply(reply, self.settings.get(), current) if generated_reply else {
+                        'reply': reply, 'reply_parts': model_reply_parts(reply, self.settings.get(), current)}
                 if command_result:
                     adjusted['reply'] = command_result['reply'] + '\n\n' + adjusted['reply']
                     adjusted['reply_parts'] = [*model_reply_parts(command_result['reply'], self.settings.get(), current),
@@ -1159,16 +1217,7 @@ class ChatService:
                 reply, reply_parts = adjusted['reply'], adjusted['reply_parts']
                 adjustment_metadata = {key: adjusted[key] for key in ('original_reply', 'output_adjustment', 'output_filtered') if key in adjusted}
                 job_ids = list(dict.fromkeys(x['result']['job_id'] for x in actions if isinstance(x.get('result'), dict) and x['result'].get('job_id')))
-                stored_sources, stored_versions, stored_jargon = _direct_provenance(
-                    context, current_ids, manifest['message_ids'], versions, jargon_versions,
-                    recalled_memories={x['id'] for x in memories}, recalled_jargon={x['id'] for x in jargon + expressions})
-                message = self.store.add_message(scope_id, 'assistant', 'assistant', reply, source_ids=current_ids, reply_parts=reply_parts, job_ids=job_ids,
-                                                 flow_trace_id=metadata.get('flow_trace_id'), provenance='direct',
-                                                 context_source_ids=stored_sources, memory_ids=[x['id'] for x in memories],
-                                                 jargon_ids=[x['id'] for x in jargon], expression_ids=[x['id'] for x in expressions], memory_versions=stored_versions, jargon_versions=stored_jargon,
-                                                 knowledge_refs=manifest.get('knowledge_refs', {}), persona_id=scope.get('persona_id', 'default'), actions=actions,
-                                                 **adjustment_metadata)
-                self._capture_schedule_material(message)
+                message = store_reply(reply, reply_parts, job_ids=job_ids, **adjustment_metadata)
                 self._counts[(scope_id, user_id)] += 1
                 self.memory.mark_used(scope_id,str(user_id),versions,message['id'])
                 if generated_reply and (self.settings.get().get('mood') or {}).get('enabled') is True:
@@ -1186,8 +1235,12 @@ class ChatService:
     def _request_current(self, scope_id, user_id, metadata):
         deps=metadata.get('planner',{}).get('knowledge_dependencies') or {}
         group = self._group_request(scope_id)
+        first, generation = first_part(), metadata.get('request_generation')
         return ((not group or self._group_sources_current(group))
-                and self.social.request_current(scope_id, str(user_id), metadata.get('request_generation'))
+                and (self.social.request_current(scope_id, str(user_id), generation)
+                     # Its first message is out: another line of the same person waits for the rest.
+                     or first is not None and first.taken
+                     and self.social.delivery_current(scope_id, str(user_id), generation))
                 and (not deps or self._planner_knowledge_current(scope_id,str(user_id),deps)))
 
     def _guard_tool(self, scope_id, user_id, metadata):

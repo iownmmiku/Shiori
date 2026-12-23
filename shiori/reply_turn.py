@@ -14,13 +14,14 @@ _turn = ContextVar('shiori_reply_turn', default=None)
 
 class ReplyTurn:
     """One try at a reply."""
-    __slots__ = ('begun', 'acted', 'ending', 'task')
+    __slots__ = ('begun', 'acted', 'ending', 'task', 'first')
 
     def __init__(self):
         self.begun = False     # the model has started to answer
         self.acted = False     # a command or tool was, or is being, carried out
         self.ending = ''       # why the flow stopped it: 'followup' or 'recalled'
         self.task = None
+        self.first = None      # its first message, when that may go out early (early_part.FirstPart)
 
     def stop(self, ending):
         self.ending = ending
@@ -34,6 +35,11 @@ def writing(turn):
         yield
     finally:
         _turn.reset(token)
+
+
+def first_part():
+    turn = _turn.get()
+    return turn.first if turn is not None else None
 
 
 def reply_begun():

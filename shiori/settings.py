@@ -110,7 +110,7 @@ DEFAULTS = {
     'identity': {'name':'佐藤栞','aliases':['小栞','栞酱'], 'respond_to_at':True,'respond_to_reply':True,'respond_to_name':True,
                  'planner_enabled':True,'proactive_enabled':True},
     'output': {'enabled':True,'mode':'model','target_chars':160,'max_chars':320,'interval_ms':600,'max_parts':8,'platform_max_chars':1800,'typing_cpm':0,
-               'reply_max_chars':0,'message_max_chars':0,'remove_parentheses':False},
+               'reply_max_chars':0,'message_max_chars':0,'remove_parentheses':False,'send_early':False},
     'exploration': {'enabled':False,'interval_hours':24,'daily_searches':6,'max_results':4,'valid_days':90},
     'routing': {'chat': '', 'planner':'', 'memory': '', 'gate': '', 'summary': '', 'distillation': '', 'embedding': '', 'fallback': []},
     'context': {'enabled': False, 'trigger_messages': 60, 'max_chars': 18000, 'keep_recent': 24, 'recent_turns':24,
@@ -872,6 +872,8 @@ class Settings:
                     raise ValueError(f'输出{key}须为0—{maximum}的整数；0表示不限制')
             if type(updated['output']['remove_parentheses']) is not bool:
                 raise ValueError('删除括号及内容须为布尔值')
+            if type(updated['output']['send_early']) is not bool:
+                raise ValueError('边写边发须为布尔值')
             memory = updated['memory']
             for key, low, high in (('term_cache_mb',0,256),('read_concurrency',1,8),('read_queue_limit',1,200),
                                    ('semantic_timeout_seconds',1,120),('foreground_semantic_timeout_seconds',1,120),

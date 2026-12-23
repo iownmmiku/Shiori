@@ -60,7 +60,7 @@ def test_reply_time_is_the_median_of_each_step(store):
     replies = activity(store, ALL_TIME)['replies']
     assert replies['count'] == 4
     assert replies['median_ms'] == {'total': 14000, 'wait': 4000, 'planner': 4, 'memory': 1400, 'context': 1000,
-                                    'model': 2600, 'delivery': 2500, 'debounce': None, 'first_token': None}
+                                    'model': 2600, 'delivery': 2500, 'debounce': None, 'first_token': None, 'first': None}
     empty = activity(store, ('2999-01-01T00:00:00Z', '2999-01-02T00:00:00Z'))['replies']
     assert empty['count'] == 0 and empty['median_ms']['total'] is None
 
@@ -110,9 +110,9 @@ const purposeNames = source.slice(source.indexOf("const purposeNames"), source.i
 const count = value => Number(value || 0).toLocaleString();
 const panels = new Function("e", "count", purposeNames + body + "; return activityPanels;")(e, count);
 const html = panels({purposes:[{purpose:"planner",calls:3,input_tokens:7500,output_tokens:500,cached_input_tokens:5000,cache_reported_input_tokens:7500},{purpose:"mystery",calls:1,input_tokens:2000,output_tokens:0}],
-  replies:{count:3,median_ms:{total:12500,wait:3100,planner:4,memory:1200,context:1050,model:2500,delivery:2750}},
+  replies:{count:3,median_ms:{total:12500,wait:3100,planner:4,memory:1200,context:1050,model:2500,delivery:2750,first:4200}},
   decisions:{planner_calls:9,outcomes:{reply:2,skip:6,failed:1,cancelled:0},prescreen:{mode:"shadow",judged:9,screened:7,failed:0},unprompted_replies:2,unwanted_replies:1}});
-for (const text of ["回复判断", "80%", "缓存命中", "<td>67%</td>", "<td>—</td>", "mystery", "12.5 秒", "等待合并消息", "3.1 秒", "2 / 6 / 1", "其中 7 条会被筛掉", "没喊你"])
+for (const text of ["回复判断", "80%", "缓存命中", "<td>67%</td>", "<td>—</td>", "mystery", "12.5 秒", "等待合并消息", "3.1 秒", "2 / 6 / 1", "其中 7 条会被筛掉", "没喊你", "第一条发出 4.2 秒"])
   if (!html.includes(text)) { console.error("missing: " + text); process.exit(1); }
 const empty = panels({});
 if (!empty.includes("暂无模型用量记录") || !empty.includes("暂无 QQ 回复")) { console.error("empty state missing"); process.exit(1); }
@@ -122,6 +122,6 @@ if (!empty.includes("暂无模型用量记录") || !empty.includes("暂无 QQ �
 
 
 def test_measured_debounce_and_stream_start(store):
-    store.add_event('qq_reply_timing', 'test', debounce_ms=470, chat_timings={'first_token_ms': 355})
+    store.add_event('qq_reply_timing', 'test', debounce_ms=470, chat_timings={'first_token_ms': 355}, ingress_to_first_ms=2100)
     median = activity(store, ALL_TIME)['replies']['median_ms']
-    assert median['debounce'] == 470 and median['first_token'] == 355
+    assert median['debounce'] == 470 and median['first_token'] == 355 and median['first'] == 2100

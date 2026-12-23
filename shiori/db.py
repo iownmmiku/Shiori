@@ -621,7 +621,7 @@ class Store:
                 local_output = {**(local_output or {}), **{k.removeprefix('output_'):v for k,v in container.items() if k.startswith('output_')}}
                 for key,value in local_output.items():
                     if value is None: continue
-                    if key in {'enabled', 'remove_parentheses'}:
+                    if key in {'enabled', 'remove_parentheses', 'send_early'}:
                         _boolean(value, 'output.' + key)
                     elif key == 'mode':
                         if value not in ('model','length'): raise ValueError('output.mode 无效')
@@ -681,7 +681,8 @@ class Store:
             self._conn.execute("DELETE FROM personas WHERE id=?", (id,))
             return record
 
-    def add_message(self, scope_id: str, user_id: str, role: str, content: str, **metadata: Any) -> dict:
+    def add_message(self, scope_id: str, user_id: str, role: str, content: str, *, record_id: str | None = None, **metadata: Any) -> dict:
+        """`record_id`: the ID to store it under, for a reply whose first message already went out with one (early_part.py)."""
         scope_id = _text(scope_id, "scope_id")
         user_id = _text(user_id, "user_id")
         _choice(role, {"user", "assistant", "system", "tool"}, "role")
@@ -693,7 +694,7 @@ class Store:
         # Platform send and local receipt are distinct provenance, not event dates.
         times = ingress_times(metadata.get('sent_at'), received_at=metadata.get('received_at'))
         metadata.update(times)
-        record = {"id": str(uuid4()), "scope_id": scope_id, "user_id": user_id, "role": role,
+        record = {"id": record_id or str(uuid4()), "scope_id": scope_id, "user_id": user_id, "role": role,
                   "content": content, "created_at": utc_now(), **times, "metadata": metadata}
         with self._lock, self._conn:
             self.get_scope(scope_id)

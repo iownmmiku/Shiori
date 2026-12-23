@@ -118,7 +118,7 @@ def summary(kind, details):
         part = d.get('output_part') or {}
         timing = d.get('send_timing') or {}
         if part:
-            parts.append(f"第 {part.get('index')}/{part.get('total')} 段")
+            parts.append(f"第 {part.get('index')}/{part['total']} 段" if part.get('total') else f"第 {part.get('index')} 段，后面的还在写")
         if timing.get('ack_wait_ms') is not None:
             parts.append('回执 ' + _ms(timing['ack_wait_ms']))
         if timing.get('rate_wait_ms'):
@@ -133,7 +133,9 @@ def summary(kind, details):
         parts += [f"合并后共 {d.get('input_count')} 条", '重新写了一遍' if d.get('rewritten') else '还没开始写']
     elif kind == 'qq_reply_timing':
         parts += ['全程 ' + _ms(d.get('flow_ms')) if d.get('flow_ms') else '', '判断 ' + _ms(d.get('planner_ms')) if d.get('planner_ms') else '',
-                  '发送 ' + _ms(d.get('text_delivery_ms')) if d.get('text_delivery_ms') else '']
+                  '发送 ' + _ms(d.get('text_delivery_ms')) if d.get('text_delivery_ms') else '',
+                  '第一条 ' + _ms(d.get('ingress_to_first_ms')) if d.get('ingress_to_first_ms') else '',
+                  '第一条比写完早 ' + _ms(d.get('early_ms')) if d.get('early_ms') else '']
     elif kind == 'chat_timing':
         timings = d.get('timings') or {}
         parts += [str(d.get('status') or ''), '生成 ' + _ms(timings.get('total_ms')) if timings.get('total_ms') else '']

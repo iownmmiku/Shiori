@@ -8,7 +8,8 @@ import unicodedata
 
 DEFAULT_OUTPUT = {'enabled': True, 'mode': 'model', 'target_chars': 160, 'max_chars': 320,
                   'interval_ms': 600, 'max_parts': 8, 'platform_max_chars': 1800,
-                  'reply_max_chars': 0, 'message_max_chars': 0, 'remove_parentheses': False, 'typing_cpm': 0}
+                  'reply_max_chars': 0, 'message_max_chars': 0, 'remove_parentheses': False, 'typing_cpm': 0,
+                  'send_early': False}
 TYPING_MAX_MS = 8000     # a typing pause never holds the chat longer than this
 _PROTECTED_TEXT = r'(?P<fence>`{3,}|~{3,})[\s\S]*?(?:(?P=fence)|$)|`[^`\n]+`|\[(?:\\.|[^\]\\\n])*\]\(|https?://[^\s<>]+'
 
@@ -190,8 +191,9 @@ def output_config(config, scope=None):
     for key, maximum in (('reply_max_chars', 20000), ('message_max_chars', 4000)):
         if type(result[key]) is not int or not 0 <= result[key] <= maximum:
             raise ValueError(f'{key}须为0—{maximum}的整数')
-    if type(result['remove_parentheses']) is not bool:
-        raise ValueError('remove_parentheses须为布尔值')
+    for key in ('remove_parentheses', 'send_early'):
+        if type(result[key]) is not bool:
+            raise ValueError(f'{key}须为布尔值')
     if type(result['typing_cpm']) is not int or result['typing_cpm'] != 0 and not 30 <= result['typing_cpm'] <= 600:
         raise ValueError('typing_cpm须为0或30—600的整数')
     return result
