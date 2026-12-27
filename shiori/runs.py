@@ -142,6 +142,10 @@ class RunManager:
         cache = job.get('_state',{}).get('distillation_cache') or {}
         result['resumable'] = (job.get('kind')=='distillation' and job.get('status') in ('interrupted','failed','cancelled')
                                and not job.get('read_only') and bool(cache.get('results')))
+        if job.get('kind') == 'computer' and job.get('status') == 'interrupted' and not job.get('read_only'):
+            pending = job.get('_state', {}).get('pending_tool') or {}
+            result['recovery'] = {'pending': self.redact(str(pending.get('name') or '')[:100]),
+                                  'recorded': sum(e.get('type') == 'tool_result' for e in job.get('events', []))}
         if result.get('kind')=='computer' and result.get('result') and not result.get('read_only'):
             for index,artifact in enumerate(result['result'].get('artifacts') or []):
                 artifact['url']=f"/api/jobs/{job['id']}/files/{index}"

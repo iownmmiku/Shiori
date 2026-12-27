@@ -10,7 +10,7 @@ const node = (html="") => ({innerHTML:html,value:"",scrollTop:0,scrollHeight:800
 function setup(){
   calls=[];timers=new Map();nodes=new Map();listeners=new Map();navigations=[];configs=[];override=null;
   chats=[chat(scopeA,'<img src=x onerror="evil()">',"group",msg("<script>preview</script>"),11),chat(scopeB,"官方私聊","private"),chat(scopeC,"官方测试群")];
-  histories=new Map([[scopeA,{items:[msg("m2"),msg("m3",scopeA,"assistant",{output_part:{index:1,total:3}})],has_more:true,next_before:"m2"}],[scopeB,{items:[msg("official",scopeB)],has_more:false,next_before:"official"}],[scopeC,{items:[],has_more:false,next_before:null}]]);
+  histories=new Map([[scopeA,{items:[msg("m2"),msg("m3",scopeA,"assistant",{generation:{trigger:"@",model:"<bad>",direct:true},memory_ids:["private-mem"],output_part:{index:1,total:3}})],has_more:true,next_before:"m2"}],[scopeB,{items:[msg("official",scopeB)],has_more:false,next_before:"official"}],[scopeC,{items:[],has_more:false,next_before:null}]]);
   deliveries=[{scope_id:scopeA,assistant_message_id:"m3",parts:[{text:"<img onerror=evil()>",status:"confirmed"},{text:"unknown",status:"unknown"},{text:"never sent",status:"pending"},{text:"failed",status:"failed"}]}];
   let timerId=0;
   sandbox={window:{},state:{page:"qqChats",authenticated:true,scope:"web:default",scopes:chats,personas:[],messages:[]},AbortController,URLSearchParams,Map,Set,Date,
@@ -43,6 +43,11 @@ async function run(){
   assert.equal(sandbox.state.scope,scopeA);assert.ok(calls.every(call=>(call.options.method||"GET")==="GET"));
   assert.match(initial,/&lt;img src=x onerror=&quot;evil\(\)&quot;&gt;/);assert.match(initial,/&lt;script&gt;preview&lt;\/script&gt;/);
   assert.match(initial,/官方私聊/);assert.match(initial,/官方测试群/);assert.match(initial,/11 条/);assert.match(initial,/暂无消息时间/);assert.match(initial,/暂无消息/);
+  assert.match(initial,/查看生成过程/);
+  assert.match(initial,/&lt;bad&gt;/);
+  const fixture=JSON.parse(decodeURIComponent(initial.match(/data:application\/json;charset=utf-8,([^"]+)/)[1]));
+  assert.equal(fixture[0].metadata.at_bot,true);
+  assert.doesNotMatch(JSON.stringify(fixture),/private-mem|bad|123/);
   assert.match(initial,/只读监控/);assert.doesNotMatch(initial,/data-form="chat"|chat-composer|delivery-resume|clear-messages|type="submit"/);
   assert.match(initial,/已确认送达/);assert.match(initial,/送达未知/);assert.match(initial,/尚未发送/);assert.match(initial,/发送失败/);assert.match(initial,/分段 1 \/ 3/);
   assert.match(initial,/&lt;img onerror=evil\(\)&gt;/);assert.equal(sandbox.state.messages.length,2);timer();

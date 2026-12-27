@@ -58,6 +58,9 @@ def activity(store, params):
     path = "json_extract(data,'$.details.%s')"
     with store._lock:
         connection = store._conn
+        changes = dict(connection.execute(
+            "SELECT json_extract(data,'$.prefix_audit') AS part,COUNT(*) FROM usage "
+            "WHERE created_at>=? AND created_at<? AND part IS NOT NULL GROUP BY part ORDER BY 2 DESC", params))
         purposes = connection.execute(
             "SELECT COALESCE(json_extract(data,'$.purpose'),'chat'),COUNT(*),COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),"
             # Cached input only counts where the service said how much it read from its cache.
@@ -112,7 +115,7 @@ def activity(store, params):
                 screen['failed'] += count
             elif screened:
                 screen['screened'] += count
-    return {'purposes': [{'purpose': str(row[0]), 'calls': int(row[1]), 'input_tokens': int(row[2]), 'output_tokens': int(row[3]),
+    return {'prefix_changes': changes, 'purposes': [{'purpose': str(row[0]), 'calls': int(row[1]), 'input_tokens': int(row[2]), 'output_tokens': int(row[3]),
                           'cached_input_tokens': int(row[4]), 'cache_reported_input_tokens': int(row[5]),
                           'cost': row[6], 'unpriced': row[7], 'unconfirmed': row[8],
                           **({'hits': row[9], 'unused_cost': row[10]} if row[0] == 'embedding_warm' else {})}

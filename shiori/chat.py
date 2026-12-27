@@ -845,6 +845,7 @@ class ChatService:
                 adjustment_metadata = {key: adjusted[key] for key in ('original_reply', 'output_adjustment', 'output_filtered') if key in adjusted}
                 message = self.store.add_message(scope_id, 'assistant', 'assistant', direct['reply'], source_ids=current_ids, reply_parts=reply_parts,
                                                  flow_trace_id=metadata.get('flow_trace_id'),
+                                                 generation={'version': 1, 'trigger': '直接处理'},
                                                  context_source_ids=direct.get('context_source_ids', current_ids),
                                                  actions=direct.get('actions', []), memory_versions=deps, jargon_versions=jdeps, **adjustment_metadata)
                 self._capture_schedule_material(message)
@@ -969,6 +970,12 @@ class ChatService:
                     message = self.store.add_message(scope_id, 'assistant', 'assistant', reply, source_ids=current_ids, reply_parts=reply_parts, job_ids=job_ids,
                                                      record_id=first.message_id if first is not None else None,
                                                      flow_trace_id=metadata.get('flow_trace_id'), provenance='direct',
+                                                     generation={'version': 1, 'model': (usage or {}).get('model'),
+                                                         'mood': manifest.get('mood_note', ''),
+                                                         'reason': str(metadata.get('reply_reason') or '')[:200],
+                                                         'direct': bool((metadata.get('planner') or {}).get('explicit') or metadata.get('at_bot') or metadata.get('reply_to_bot')),
+                                                         'trigger': '引用' if metadata.get('reply_to_bot') else '@' if metadata.get('at_bot') else '会话策略',
+                                                         'cache': (usage or {}).get('prefix_audit')},
                                                      context_source_ids=stored_sources, memory_ids=[x['id'] for x in memories],
                                                      jargon_ids=[x['id'] for x in jargon], expression_ids=[x['id'] for x in expressions], memory_versions=stored_versions, jargon_versions=stored_jargon,
                                                      knowledge_refs=manifest.get('knowledge_refs', {}), persona_id=scope.get('persona_id', 'default'), actions=actions,
@@ -1221,7 +1228,7 @@ class ChatService:
                 self._counts[(scope_id, user_id)] += 1
                 self.memory.mark_used(scope_id,str(user_id),versions,message['id'])
                 if generated_reply and (self.settings.get().get('mood') or {}).get('enabled') is True:
-                    self._feel(scope, user_id, text, reply, metadata)
+                    self._feel(scope, user_id, text, reply, dict(metadata, mood_source=message['id']))
                 jobs = [self.runs.get(job_id) for job_id in job_ids if hasattr(self, 'runs') and job_id in self.runs._jobs]
                 return {'reply': reply, 'reply_parts': reply_parts, 'message_id': message['id'], 'jobs': jobs, 'memories': memories, 'jargon': jargon, 'expressions': expressions, 'context_compressed': context.get('compressed', False), 'usage': usage, 'actions': actions, 'pending_actions':pending_actions,
                         'output_filtered': adjusted.get('output_filtered', False), 'output_adjustment': adjusted.get('output_adjustment', {}),
@@ -1336,7 +1343,7 @@ class ChatService:
             impulses = await appraise_mood(
                 lambda messages: self.provider.complete(messages, purpose='gate', scope_id=scope['id'], max_tokens=MOOD_MAX_TOKENS), name, said, reply)
             if impulses:
-                feelings = self.mood.feel(persona_id, impulses, weight)
+                feelings = self.mood.feel(persona_id, impulses, weight, source=metadata.get('mood_source'), scope_id=scope['id'])
                 self.store.add_event('mood', '情绪已更新', scope_id=scope['id'], persona_id=persona_id, weight=weight,
                                      feelings={key: round(value, 2) for key, value in feelings.items()})
         task = asyncio.create_task(run())
@@ -1711,6 +1718,8 @@ class ChatService:
         system += relations_block(persona, scope)
         # This private chat's current relation, summarized once a day or written by the owner (relation_summary.py).
         system += relation_block(scope)
+        if ':private:' in scope['id']:
+            system += '对方明确拒绝某种称呼或互动时立即停止，即使旧关系描述与之冲突。重复夸奖不代表关系升级。'
         relation = None if group_request else speaker_relation(persona, scope['id'], user_id)
         if relation:
             turn.append(f"请求者（QQ {user_id}）是你的{relation['relation']}。")
@@ -1756,6 +1765,8 @@ class ChatService:
             turn.append(injection.turn_note(metadata['_injection']))
         if (self.settings.get().get('mood') or {}).get('enabled') is True:
             feeling = self.mood.note(scope.get('persona_id', 'default'))
+            if manifest is not None:
+                manifest['mood_note'] = feeling
             if feeling:
                 turn.append(feeling)
         if local_chat:

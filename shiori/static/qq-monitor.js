@@ -80,13 +80,33 @@ window.ShioriQQMonitor = (() => {
     const value = String(status || "unknown");
     return `<span class="qq-delivery-state ${["confirmed", "delivered"].includes(value) ? "confirmed" : value === "failed" ? "failed" : "uncertain"}">${e(deliveryNames[value] || "状态未识别")}</span>`;
   }
+  function generationMarkup(item) {
+    const m=item.metadata||{}, g=m.generation;
+    if(!g) return "<small>未记录生成过程</small>";
+    const change=item.mood_change, names={joy:"开心",sadness:"难过",worry:"担心",annoyance:"烦躁",warmth:"亲近",shyness:"害羞"};
+    const kind=selected.includes(":group:")?"group":"private";
+    const sourceSet=new Set(arr(m.source_ids));
+    const sources=messages.filter(x=>x.role==="user" && sourceSet.has(x.id));
+    const speaker=sources.at(-1)?.user_id;
+    const history=sources.slice(0,-1).slice(-20).map(x=>({role:"user",user_id:x.user_id===speaker?"alice":"bob",text:"我再补充一句。"}));
+    const fixture=[{id:"qq-example",scope_kind:kind,history,text:"你好，方便聊一聊吗？",direct:Boolean(g.direct),
+      scope:{proactive_reply:!g.direct,plan_enabled:true},
+      metadata:{at_bot:g.trigger==="@",reply_to_bot:g.trigger==="引用"},expected:{reply:true},scripted_decision:{action:"reply",intent:"日常交流",confidence:0.99,...(kind==="group"&&!g.direct?{value:85,addressed_to_bot:false,audience:"group"}:{}),needed_info:[],reason:"历史回复路由样例"}}];
+    const ids=values=>e(arr(values).join("、")||"无");
+    return `<details class="qq-generation"><summary>查看生成过程</summary>
+      <p>触发 · ${e(g.trigger)} ${e(g.reason||"")}　模型 · ${e(g.model||"未知")}　前缀 · ${e(g.cache||"未采样")}</p>
+      <p>${e(g.mood||"无显著情绪提示")}${change?"　"+e(change.reason)+"后"+e(names[change.emotion])+" +"+e((change.delta*100).toFixed(1))+" 个百分点":""}</p>
+      <p>消息编号 · ${ids(m.source_ids)}${sources.length?`</p><details><summary>本轮原消息（当前窗口）</summary>${sources.map(x=>`<p>${e(x.content)}</p>`).join("")}</details><p>`:""}<br>记忆编号 · ${ids(arr(m.memory_ids).map(id=>id+" · v"+(m.memory_versions?.[id]??"未知")))}<br>群词编号 · ${ids(m.jargon_ids)}<br>工具 · ${ids(arr(m.actions).map(a=>a.tool).filter(Boolean))}</p>
+      <a download="qq-replay.json" href="data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(fixture,null,2))}">下载脱敏路由样例</a>
+      <small>保留会话类型、触发方式与当前窗口内的合并发言结构，使用示例文本和脚本决策，普通群聊样例设为向全群发言、接话价值 85，不能重现原始语义。</small></details>`;
+  }
   function deliveryMarkup(item) {
     if (item.role !== "assistant") return "";
     const records = receipts.filter(row => row.assistant_message_id === item.id && row.scope_id === selected);
     const metadata = item.metadata || {}, part = metadata.output_part;
     const hasPart = Number.isInteger(part?.index) && part.index > 0 && Number.isInteger(part?.total) && part.total >= part.index;
     const explicitStatus = typeof metadata.delivery_status === "string" ? metadata.delivery_status : metadata.delivery_blocked === true ? "blocked" : "";
-    return `<div class="qq-delivery" aria-label="送达记录">${hasPart ? `<span>分段 ${e(part.index)} / ${e(part.total)}</span>` : ""}${records.length ? records.map(record => `<details><summary>分段送达记录 · ${arr(record.parts).length} 段</summary><ol>${arr(record.parts).map(entry => `<li>${deliveryState(entry.status)}<span class="qq-part-text">${e(entry.text || "")}</span></li>`).join("")}</ol></details>`).join("") : explicitStatus ? deliveryState(explicitStatus) : '<span class="qq-delivery-missing">无送达回执</span>'}</div>`;
+    return `${generationMarkup(item)}<div class="qq-delivery" aria-label="送达记录">${hasPart ? `<span>分段 ${e(part.index)} / ${e(part.total)}</span>` : ""}${records.length ? records.map(record => `<details><summary>分段送达记录 · ${arr(record.parts).length} 段</summary><ol>${arr(record.parts).map(entry => `<li>${deliveryState(entry.status)}<span class="qq-part-text">${e(entry.text || "")}</span></li>`).join("")}</ol></details>`).join("") : explicitStatus ? deliveryState(explicitStatus) : '<span class="qq-delivery-missing">无送达回执</span>'}</div>`;
   }
   function monitorMessage(item) {
     const html = renderMessage(item);

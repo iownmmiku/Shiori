@@ -942,6 +942,14 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
             raise ValueError('待整理的记忆已变化，请刷新预览后再试')
         return chat.memory_consolidation.start(scope_id, groups)
 
+    @app.post('/api/memory/consolidation/discard')
+    async def consolidation_discard(payload: dict = Body(...)):
+        return chat.memory_consolidation.discard(payload.get('run_id'))
+
+    @app.post('/api/memory/consolidation/resume')
+    async def consolidation_resume(payload: dict = Body(...)):
+        return chat.memory_consolidation.resume(payload.get('scope_id'), payload.get('run_id'))
+
     @app.post('/api/memory/consolidation/revert')
     async def memory_consolidation_revert(payload: dict = Body(...)):
         run_id = payload.get('run_id')

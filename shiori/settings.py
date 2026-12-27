@@ -71,7 +71,7 @@ DEFAULTS = {
     'time': {'timezone': 'Asia/Shanghai', 'awareness_enabled': True},
     # direct_seconds: the wait after a line said to her (a private chat, an @, a quote or her name).
     # merge_followups: what the same person adds before her first word joins the reply being written.
-    'debounce': {'enabled': False, 'seconds': 3, 'direct_seconds': 1, 'max_wait_seconds': 30, 'merge_followups': True},
+    'debounce': {'enabled': False, 'fixed_group': False, 'seconds': 3, 'direct_seconds': 1, 'max_wait_seconds': 30, 'merge_followups': True},
     'memory': {'semantic_enabled': False, 'embedding_model': '', 'embedding_price': 0.0,
                'top_k': 5, 'auto_review': True, 'organization_enabled': True,
                'term_cache_mb':64, 'read_concurrency':2, 'read_queue_limit':32,
@@ -828,7 +828,7 @@ class Settings:
             if type(updated['planner'].get('skip_out_of_reach', True)) is not bool:
                 raise ValueError('门槛较高时跳过判断的开关须为布尔值')
             debounce = updated['debounce']
-            if type(debounce['enabled']) is not bool or type(debounce['merge_followups']) is not bool:
+            if type(debounce['fixed_group']) is not bool or type(debounce['enabled']) is not bool or type(debounce['merge_followups']) is not bool:
                 raise ValueError('消息防抖开关须为布尔值')
             for key, low, high in (('seconds', .1, 60), ('direct_seconds', .1, 60), ('max_wait_seconds', 1, 300)):
                 value = debounce[key]

@@ -155,7 +155,7 @@ function renderNavigation() {
   $("#sidebar-status-dot").className = `status-dot ${state.settings.paused ? "warning" : modelReady ? "online" : ""}`;
   $("#sidebar-status-text").textContent = state.settings.paused ? "已暂停自动回复" : modelReady ? "本地服务已就绪" : "等待配置模型";
   $("#sidebar-status-sub").textContent = modelReady ? (configuredModel().model || "你的数据，留在你的电脑") : "连接模型即可开始聊天";
-  const versionLabel = (state.boot?.version || "0.2.9").replace(/-beta$/, " beta");
+  const versionLabel = (state.boot?.version || "0.2.10").replace(/-beta$/, " beta");
   $("#version-label").textContent = versionLabel;
   $("#workspace-version").textContent = versionLabel;
   if ($("#header-version")) $("#header-version").textContent = "v" + versionLabel;
@@ -502,7 +502,7 @@ document.addEventListener("click",async event => {
   const target = event.target.closest("[data-action]"); if (!target || target.disabled) return;
   const action = target.dataset.action, id = target.dataset.id, item = state.records.find(record => record.id === id);
   try {
-    if (["review-load","review-start","review-revert"].includes(action)) {
+    if (["review-load","review-start","review-resume","review-discard","review-revert"].includes(action)) {
       await window.ShioriReview.action(action,target);
       return;
     }

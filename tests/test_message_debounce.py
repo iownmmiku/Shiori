@@ -375,7 +375,7 @@ async def test_duplicate_image_references_do_not_consume_extra_window_capacity(s
 
 def test_global_defaults_roundtrip_and_optional_profile_scope_inheritance(tmp_path):
     settings = Settings(tmp_path)
-    assert settings.get()['debounce'] == {'enabled': False, 'seconds': 3, 'direct_seconds': 1, 'max_wait_seconds': 30, 'merge_followups': True}
+    assert settings.get()['debounce'] == {'enabled': False, 'seconds': 3, 'direct_seconds': 1, 'max_wait_seconds': 30, 'merge_followups': True, 'fixed_group': False}
     settings.update({'debounce': {'enabled': True, 'seconds': 4}})
     profile = deepcopy(settings.get()['bot_profiles'])
     profile['items'][0]['values'].update(debounce_seconds=2, debounce_enabled=None)
@@ -384,7 +384,7 @@ def test_global_defaults_roundtrip_and_optional_profile_scope_inheritance(tmp_pa
     assert resolved_debounce(restored.get())['direct_seconds'] == 1
     effective = resolve_scope({'id': 'qq:private:303', 'profile_id': '', 'profile_overrides': []}, restored)
     # A chat with a wait of its own uses it for lines said to her too.
-    assert resolved_debounce(restored.get(), effective) == {'enabled': True, 'seconds': 2, 'direct_seconds': 2, 'max_wait_seconds': 30, 'merge_followups': True}
+    assert resolved_debounce(restored.get(), effective) == {'enabled': True, 'seconds': 2, 'direct_seconds': 2, 'max_wait_seconds': 30, 'merge_followups': True, 'fixed_group': False}
     effective = resolve_scope(dict(effective, debounce_enabled=False, profile_overrides=['debounce_enabled']), restored)
     assert resolved_debounce(restored.get(), effective)['enabled'] is False
 
@@ -467,7 +467,7 @@ box.state.settings.debounce = {};
 assert(page.debounceSection().includes(field("direct_seconds", "", 1)));
 page.handleSubmit("debounce", {enabled:"on", seconds:"4", direct_seconds:"0.5", max_wait_seconds:"30", merge_followups:"on"}).then(() => {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(saved)), [["/api/settings", "PUT",
-    {debounce:{enabled:true, seconds:4, direct_seconds:0.5, max_wait_seconds:30, merge_followups:true}}]]);
+    {debounce:{enabled:true, fixed_group:false, seconds:4, direct_seconds:0.5, max_wait_seconds:30, merge_followups:true}}]]);
   console.log("saved");
 });
 '''

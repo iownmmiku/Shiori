@@ -276,4 +276,13 @@ def install_chat_workspace(app, store):
     @app.get('/api/qq/chats/{scope_id}/messages')
     async def qq_messages(scope_id: str, request: Request, before: str | None = None, after: str | None = None,
                           limit: int = Query(80, ge=1, le=200)):
-        return await run(request, workspace.qq_messages, scope_id, before=before, after=after, limit=limit)
+        page = await run(request, workspace.qq_messages, scope_id, before=before, after=after, limit=limit)
+        mood = app.state.chat.mood
+        for item in page['items']:
+            meta = item.get('metadata') or {}
+            if item.get('role') == 'assistant' and meta.get('generation'):
+                for cause in mood.causes(meta.get('persona_id', 'default'), scope_id):
+                    if cause['source'] == item['id']:
+                        item['mood_change'] = {'emotion': cause['emotion'], 'reason': cause.get('reason', '互动'), 'delta': cause['delta']}
+                        break
+        return page

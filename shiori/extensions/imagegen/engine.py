@@ -845,7 +845,12 @@ class ImageGen:
             raw = json.loads(self.usage_path.read_text('utf-8'))
             counts = raw.get('counts') if isinstance(raw, dict) else None
             if isinstance(raw.get('day'), str) and isinstance(counts, dict):
-                return {'day': raw['day'], 'counts': {str(k): int(v) for k, v in counts.items() if type(v) is int and v > 0}}
+                unfinished = raw.get('interrupted_ids') or []
+                pending = raw.get('in_flight')
+                if not isinstance(unfinished, list):
+                    unfinished = []
+                ids = [x for x in [*unfinished, pending] if isinstance(x, str) and len(x) == 32 and x.isalnum()]
+                return {'day': raw['day'], 'interrupted_ids': ids[-30:], 'counts': {str(k): int(v) for k, v in counts.items() if type(v) is int and v > 0}}
         except (OSError, ValueError, AttributeError):
             pass
         return {'day': '', 'counts': {}}
@@ -890,6 +895,8 @@ class ImageGen:
         with self._lock:
             day, counts = self._counts()
             usage = {'day': day, 'counts': dict(counts), 'queued': len(self._jobs), 'running': self._running}
+            if self._usage.get('interrupted_ids'):
+                usage['interrupted_ids'] = self._usage['interrupted_ids']
         personas = []
         try:
             personas = [{'id': item['id'], 'name': item.get('name') or item['id']} for item in self.store.list_personas()]
@@ -1205,8 +1212,20 @@ class ImageGen:
                 service = self.service(job.service_id)
                 if service is None:
                     raise ImageGenError('生图服务已被停用或删除')
-                raw, mime = await generate(service, job.prompt, job.negative, job.aspect, job.references,
-                                           transport=self.transport)
+                with self._lock:
+                    self._counts()
+                    self._usage['in_flight'] = job.id
+                    self._save_usage()
+                try:
+                    raw, mime = await generate(service, job.prompt, job.negative, job.aspect, job.references,
+                                               transport=self.transport)
+                finally:
+                    with self._lock:
+                        self._usage.pop('in_flight', None)
+                        try:
+                            self._save_usage()
+                        except OSError:
+                            self.warning = '生图状态未写入，请核对服务记录。'
         except BaseException as exc:
             with self._lock:
                 self._refund(job)

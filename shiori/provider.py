@@ -488,6 +488,8 @@ class Provider:
         self.settings, self.store = settings, store
         if hasattr(store, 'configure_timezone'):
             store.configure_timezone(settings)
+        from .prefix_audit import PrefixAudit
+        self.prefix_audit = PrefixAudit()
         self._call_lock = asyncio.Lock()
         self._provider_locks = {}
         self._background_gate = _PriorityGate()
@@ -1016,6 +1018,8 @@ class Provider:
                     self._check_reserved_limits(reservation)
                     self._check_send(before_send)
                     payload['messages'] = refresh_dispatch_time(messages, self.settings, purpose=purpose, for_transport=True)
+                    if attempt == 0:
+                        prefix_change = self.prefix_audit.observe((scope_id, cfg.get('id'), cfg['model'], purpose, url), payload)
                     try:
                         dispatched = True
                         mark_model_stage('dispatch', request_id=self._reservations.get(reservation, {}).get('request_id'))
@@ -1176,6 +1180,7 @@ class Provider:
                       'latency_ms': round((time.monotonic() - started) * 1000)}
             if purpose == 'chat' and ttft_ms is not None:
                 first_token(ttft_ms)
+            record['prefix_audit'] = prefix_change
             cached = cached_input_tokens(raw_usage, input_tokens)
             if cached is not None:
                 record['cached_input_tokens'] = cached

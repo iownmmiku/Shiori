@@ -67,6 +67,57 @@ class MemoryConsolidation:
     def __init__(self, chat):
         self.chat, self.store, self._task = chat, chat.store, None
         self.state = {'status': 'idle'}
+        self._path = self.store.data_dir / 'consolidation-pending.json'
+        self._pending = []
+        try:
+            saved = json.loads(self._path.read_text('utf8'))
+            if saved['pending'] and saved['state']['run_id'].startswith('consolidation-'):
+                self._pending = saved['pending']
+                self.state = dict(saved['state'], status='stopped', resumable=True)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
+
+    def _checkpoint(self, queue):
+        pending = [[key, [[i['id'], i['version']] for i in items]] for key, items in queue]
+        if pending:
+            tmp = self._path.with_suffix('.tmp')
+            state = dict(self.state, omitted_examples=[])
+            tmp.write_text(json.dumps(dict(state=state, pending=pending)), 'utf8')
+            tmp.replace(self._path)
+        else:
+            self._path.unlink(missing_ok=True)
+        self._pending = pending
+
+    def discard(self, run_id):
+        if self.state.get('run_id') != run_id or not self._pending or self._task and not self._task.done():
+            raise ValueError('没有可放弃的整理断点')
+        self._checkpoint([])
+        self.state['resumable'] = False
+        return dict(self.state)
+
+    def resume(self, scope_id, run_id):
+        if not self._pending or self.state.get('run_id') != run_id or self.state.get('scope_id') != scope_id:
+            raise ValueError('没有匹配的整理断点，请刷新')
+        if self.chat.settings.get().get('paused') or self._task and not self._task.done():
+            raise ValueError('当前已暂停或正在整理')
+        chunks = []
+        cutoff = _stamp(_now() - timedelta(days=MIN_AGE_DAYS))
+        for key, refs in self._pending:
+            try:
+                items = [self.store.get_memory(mid) for mid, _ in refs]
+            except KeyError:
+                continue
+            if all(_fragment(i, cutoff) and i['version'] == version and
+                   [i['scope_id'], str(i['user_id']), i.get('visibility'), bool(i.get('shareable'))] == list(key)
+                   for i, (_, version) in zip(items, refs)):
+                chunks.append((tuple(key), items))
+        skipped = len(self._pending) - len(chunks)
+        self.state.update(status='running', resumable=False, skipped=self.state['skipped']+skipped,
+                          done=self.state['done']+skipped)
+        self.state.pop('finished_at', None)
+        self._checkpoint(chunks)
+        self._task = asyncio.create_task(self._run(run_id, chunks))
+        return dict(self.state)
 
     def groups(self, scope_id=None):
         """[(scope_id, user_id, visibility, shareable), [records oldest first]] with at least MIN_GROUP fragments."""
@@ -130,6 +181,8 @@ class MemoryConsolidation:
         """Start a run in the background; `groups` is `self.groups(scope_id)` when the caller read it already."""
         if self._task and not self._task.done():
             raise ValueError('已经在合并零碎记忆，请等这一轮结束')
+        if self._pending:
+            raise ValueError('还有未完成的整理，请先续作或放弃断点')
         if self.chat.settings.get().get('paused'):
             raise ValueError('当前已暂停，请恢复运行后再合并')
         groups = self.groups(scope_id) if groups is None else groups
@@ -140,6 +193,7 @@ class MemoryConsolidation:
         self.state = {'status': 'running', 'run_id': run_id, 'scope_id': scope_id or '', 'started_at': _stamp(_now()),
                       'people': len(groups), 'fragments': sum(len(items) for _, items in groups),
                       'chunks': len(chunks), 'done': 0, 'created': 0, 'archived': 0, 'skipped': 0, 'errors': 0}
+        self._checkpoint(chunks)
         self._task = asyncio.create_task(self._run(run_id, chunks))
         return dict(self.state)
 
@@ -165,6 +219,7 @@ class MemoryConsolidation:
                         half = len(items) // 2
                         queue[:0] = [(key, items[:half]), (key, items[half:])]
                         self.state['chunks'] += 1
+                        self._checkpoint(queue)
                         self.store.add_event('memory_consolidation', f'{len(items)} 条一组模型写不完，分成两半再合并',
                                              scope_id=key[0], user_id=key[1], run_id=run_id, fragments=len(items))
                         continue
@@ -172,13 +227,15 @@ class MemoryConsolidation:
                     self.store.add_exception('memory_consolidation_error', '合并一组零碎记忆没有成功，这一组保持原样', exc,
                                              scope_id=key[0], run_id=run_id)
                 self.state['done'] += 1
+                self._checkpoint(queue)
             else:
                 self.state['status'] = 'done'
         finally:
             if self.state.get('status') == 'running':
                 self.state['status'] = 'stopped'
+            self.state['resumable'] = bool(self._pending)
             self.state['finished_at'] = _stamp(_now())
-            self.store.add_event('memory_consolidation_run', '零碎记忆合并结束', **{k: v for k, v in self.state.items() if k != 'status'},
+            self.store.add_event('memory_consolidation_run', '零碎记忆合并结束', **{k: v for k, v in self.state.items() if k not in ('status', 'omitted_examples')},
                                  result=self.state.get('status'))
 
     async def _merge(self, run_id, key, items):
@@ -272,6 +329,9 @@ class MemoryConsolidation:
                 self.store._prepare_memory(record)
                 self.store._save_memory(record)
         self.store.add_event('memory_consolidation_revert', '撤销了一轮零碎记忆合并', run_id=run_id, restored=restored, archived=archived)
+        if run_id == self.state.get('run_id') and self._pending:
+            self._checkpoint([])
+            self.state['resumable'] = False
         return {'run_id': run_id, 'restored': restored, 'archived': archived}
 
     async def close(self):

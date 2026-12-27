@@ -2579,7 +2579,8 @@ class ConversationFlow:
             # Something said to her gets an answer anyway, so it starts sooner; what the
             # same person adds before her first word still joins that reply (_join_reply).
             said_to_bot = any(entry.get('to_bot') for entry in batch['entries'])
-            deadline = min(batch['last_at'] + options['direct_seconds' if said_to_bot else 'seconds'],
+            anchor = batch['created_at'] if ':group:' in scope_id and options.get('fixed_group') else batch['last_at']
+            deadline = min(anchor + options['direct_seconds' if said_to_bot else 'seconds'],
                            batch['created_at'] + options['max_wait_seconds'])
             remaining = deadline - time.monotonic()
             if batch['sealed'] or not options['enabled'] or remaining <= 0:

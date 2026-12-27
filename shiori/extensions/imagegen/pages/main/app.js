@@ -24,7 +24,7 @@
 
   function usageText(usage) {
     const counts = Object.values(usage?.counts || {}), total = counts.reduce((sum, value) => sum + value, 0);
-    return `今天普通成员已画 ${total} 张（${counts.length} 人）· 排队 ${usage?.queued ?? 0} 张 · 正在画 ${usage?.running ?? 0} 张`;
+    return `今天普通成员已画 ${total} 张（${counts.length} 人）· 排队 ${usage?.queued ?? 0} 张 · 正在画 ${usage?.running ?? 0} 张${usage?.interrupted_ids?.length?" · 重启前结果未知的本地任务编号（请核对，不自动重发） "+usage.interrupted_ids.join("、"):""}`;
   }
 
   function serviceCard(item) {

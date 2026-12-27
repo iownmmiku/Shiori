@@ -63,4 +63,8 @@
 :root .qq-empty p{margin:7px 0 0}
 :root .qq-inline-error{margin:12px;padding:10px 12px;border-radius:10px;color:var(--danger);background:var(--danger-wash);font-size:12px;line-height:1.7;overflow-wrap:anywhere}
 @media(max-width:1100px){:root .qq-detail-header{flex-wrap:wrap}:root .qq-refresh-bar{align-items:flex-start;flex-wrap:wrap}}
+.qq-generation{margin:6px 12px;padding:8px 12px;border:1px solid var(--border);border-radius:10px;overflow-wrap:anywhere;font-size:13px;line-height:1.6}
+.qq-generation summary{cursor:pointer;font-weight:600}
+.qq-generation p{margin:6px 0}
+.qq-generation small{display:block;margin-top:4px}
 @media(max-width:760px){:root .qq-monitor{grid-template-columns:minmax(0,1fr);height:auto;min-height:0}:root .qq-sidebar{border-right:0;border-bottom:1px solid var(--line)}:root .qq-list-toolbar{padding:12px}:root .qq-conversations{max-height:230px}:root .qq-conversation{padding:12px}:root .qq-detail{min-height:540px}:root .qq-detail-header{padding:16px}:root .qq-detail-header h2{font-size:16px}:root .qq-refresh-bar{padding:10px 16px}:root .qq-feed{height:440px;flex:auto;padding:15px 12px}:root .qq-readonly-note{padding:10px 12px}:root .qq-header-actions .btn,:root .qq-refresh-actions .btn{font-size:10px;padding:6px 8px}}

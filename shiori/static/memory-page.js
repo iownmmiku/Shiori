@@ -259,10 +259,11 @@ window.ShioriReview=(()=>{
       const progress=root.querySelector("#review-progress");
       async function show(s){
         if(!current()||!progress.isConnected)return;
-        if(s.scope_id===scope && s.chunks){
+        if((s.scope_id===scope || s.resumable) && s.chunks){
           const label=({running:"合并中",done:"已完成",paused:"已暂停",stopped:"已停止"})[s.status]||"";
           progress.innerHTML=`<progress aria-label="整理进度" value="${Number(s.done)}" max="${Number(s.chunks)}"></progress>
-            <p>${label} · ${s.done}/${s.chunks} 组 · 新增 ${s.created} 条 · 归档 ${s.archived} 条 · 跳过 ${s.skipped} 组 · 失败 ${s.errors} 组</p>`;
+            <p>${label} · ${s.done}/${s.chunks} 组 · 新增 ${s.created} 条 · 归档 ${s.archived} 条 · 跳过 ${s.skipped} 组 · 失败 ${s.errors} 组</p>${s.processed?`<p>成功组覆盖率 ${(100*s.covered/s.processed).toFixed(1)}% · 未引用 ${s.omitted} 条（${s.mode==="compact"?"已归档":"已保留"}）</p>`:""}${(s.omitted_examples||[]).map(text=>`<p>未引用 · ${e(text)}</p>`).join("")}`;
+          if(s.resumable)progress.innerHTML+="断点范围："+e(s.scope_id||"全部会话")+button("放弃断点","review-discard","small","",`data-run="${e(s.run_id)}"`)+button("继续未完成的整理","review-resume","small","",`data-run="${e(s.run_id)}" data-mode="${e(s.mode)}" data-resume-scope="${e(s.scope_id)}"`);
         }else if(s.status==="running")progress.textContent="另一轮整理正在进行。";
         if(s.status==="running")timer=setTimeout(async()=>{
           if(!current()||!progress.isConnected)return;
@@ -286,6 +287,9 @@ window.ShioriReview=(()=>{
     if(name==="review-load")return load();
     const scope=state.scope, {signature,count,run}=target.dataset;
     if(!scope||scope!==openScope)throw new Error("请刷新预览");
+    if(name==="review-discard")return confirmAction("放弃断点？","已完成的合并保留，剩余分组不再续作。",()=>api(base+"/discard",{method:"POST",body:{run_id:run}}),"放弃断点");
+    if(name==="review-resume")return confirmAction("继续整理？",`范围：${target.dataset.resumeScope||"全部会话"}。变动组会跳过，未完成组可能再次产生费用。`,
+      ()=>api(base+"/resume",{method:"POST",body:{scope_id:target.dataset.resumeScope,run_id:run}}),"继续整理");
     if(name==="review-start")return confirmAction("合并这批记忆？",`将把「${scopeName(scope)}」的 ${count} 条候选内容发送给记忆模型，产生调用费用。成功合并的组将归档全部原文，包括模型未引用的内容。`,
       ()=>api(base,{method:"POST",body:{scope_id:scope,signature}}),"开始合并");
     if(name==="review-revert")return confirmAction("撤销这轮合并？",`将恢复「${scopeName(scope)}」这一轮的原文，并归档合并结果。已产生的模型费用不会退回。`,
