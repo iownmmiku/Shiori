@@ -158,7 +158,9 @@ async def test_the_first_message_goes_out_while_the_rest_is_written(bot, scope):
     bot.script = [['第一', '条。\n', '\n第', more, '二条。\n\n第三条。']]
     await bot.say('在吗', scope=scope)
     await bot.until(lambda: bot.sent)
-    await asyncio.sleep(.05)
+    # Windows 3.11 can wake a timer one clock tick early. Keep a margin
+    # above the 50 ms lower bound while the second part is still blocked.
+    await asyncio.sleep(.1)
     assert bot.texts == ['第一条。'] and not bot.replies(scope)
     more.set()
     await bot.idle()
