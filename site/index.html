@@ -314,14 +314,14 @@ footer a{color:var(--ink-2)}
       <i style="--x:95%;--d:18s;--delay:-12s;--drift:-150px"></i>
     </div>
     <div class="hero-copy">
-      <p class="kicker"><i></i><span id="hero-kicker">开源 · MIT 许可 · Windows / 源码</span></p>
+      <p class="kicker"><i></i><span id="hero-kicker">v0.2.10 已发布 · 开源 MIT</span></p>
       <h1>Shiori<span>.</span></h1>
       <p class="tagline">本机运行的 AI 聊天伙伴</p>
       <p class="intro">装在你自己的电脑上。在网页里和她聊天，也能带她进 QQ 群；她会记住重要的事，学会群里的说法，挑合适的表情包，还会给你发自拍。聊天和记忆都留在你的电脑上。</p>
       <div class="cta">
-        <a class="btn primary" id="hero-download" href="https://github.com/iownmmiku/Shiori/releases/latest">
+        <a class="btn primary" id="hero-download" href="https://github.com/iownmmiku/Shiori/releases/download/v0.2.10/shiori-0.2.10-Windows-Setup.exe">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg>
-          <span id="hero-download-label">下载 Windows 版</span>
+          <span id="hero-download-label">下载 Windows 版 v0.2.10</span>
         </a>
         <a class="btn ghost" href="#features">看看她能做什么</a>
       </div>
@@ -345,7 +345,7 @@ footer a{color:var(--ink-2)}
         <div class="copy">
           <p class="num"><b>01</b><span>in your group chat</span></p>
           <h3>在群里，接得上话</h3>
-          <p>接入 NapCat、SnowLuma 或 QQ 官方机器人。她会先判断一句话是不是在对她说、值不值得接，再决定开不开口；群友之间的话不会被当成在问她。引用的消息（连同里面的图）和合并转发的聊天记录，她也看得懂。发言有限速，接话积极度可以调，不会刷屏。</p>
+          <p>接入 NapCat、SnowLuma 或 QQ 官方机器人。她会先判断一句话是不是在对她说、值不值得接，再决定开不开口；群友之间的话不会被当成在问她。引用的消息（连同里面的图）和合并转发的聊天记录，她也看得懂。你可以让她等几秒，把连发的消息一起读完，也可以让她写好第一句就先发出来。</p>
           <ul class="chips"><li>对话对象判断</li><li>看懂引用和转发</li><li>接话积极度</li><li>发言限速</li><li>本地预筛省调用</li></ul>
         </div>
       </article>
@@ -398,8 +398,8 @@ footer a{color:var(--ink-2)}
         </article>
         <article class="reveal">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>
-          <h4>人格与角色日程</h4>
-          <p>人格蒸馏自动整理角色资料；角色日程安排她的作息和日记，让每次聊天都像同一个人。</p>
+          <h4>角色日程与主动聊天</h4>
+          <p>她可以结合日程和上次的约定主动聊起近况。群聊和私聊能分别设置时段和次数。私聊名单默认留空，没收到回应就不会追发。</p>
         </article>
         <article class="reveal">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
@@ -481,6 +481,8 @@ footer a{color:var(--ink-2)}
           <p class="lead">日常使用选稳定版。已经装好的 Shiori，在右上角“版本与更新”里就能直接升级。</p>
         </header>
         <ul class="notes">
+          <li><strong>v0.2.10 新功能</strong> · 在「机器人配置 → 主动聊天」里预览她的开场白。想知道她为什么这样回答？打开 QQ 聊天里的新回复，查看生成过程、记忆编号和情绪变化。</li>
+          <li>记忆合并中断后，核对范围就能继续。电脑任务和生图会保留中断信息，方便你确认进度，避免重复执行。</li>
           <li>安装版一键安装；便携版完整解压后运行 <code>shiori.exe</code>；源码版按 README 用 Python 3.11–3.13 启动。</li>
           <li>安装包没有 Windows 代码签名，可能出现 SmartScreen 提示；下载后可以核对同名的 <code>.sha256</code> 文件。</li>
           <li>不含模型账号、API Key、QQ 客户端或 NapCat / SnowLuma，需要自己准备；模型调用按服务商规则计费。</li>
@@ -490,10 +492,12 @@ footer a{color:var(--ink-2)}
       <img class="perch" src="assets/art/chibi-happy.webp" width="520" height="877" loading="lazy" decoding="async" alt="">
       <div class="releases" id="releases">
         <article class="release">
-          <h3>最新版本<span>GitHub</span></h3>
-          <p class="date">版本列表暂时读不到，请到 GitHub 发布页下载。</p>
+          <h3>v0.2.10<span>稳定版</span></h3>
+          <p class="date">发布于 2026年12月28日 · <a href="https://github.com/iownmmiku/Shiori/releases/tag/v0.2.10">更新说明</a></p>
           <ul class="files">
-            <li><a class="main" href="https://github.com/iownmmiku/Shiori/releases/latest">前往最新稳定版<em>GitHub Releases</em></a></li>
+            <li><a class="main" href="https://github.com/iownmmiku/Shiori/releases/download/v0.2.10/shiori-0.2.10-Windows-Setup.exe">Windows 安装版<em>推荐 · 63.7 MB</em></a></li>
+            <li><a href="https://github.com/iownmmiku/Shiori/releases/download/v0.2.10/shiori-0.2.10-Windows-x64.zip">Windows 便携版<em>解压即用 · 44.0 MB</em></a></li>
+            <li><a href="https://github.com/iownmmiku/Shiori/releases/download/v0.2.10/shiori-0.2.10-source.zip">源码包<em>Python 3.11–3.13 · 6.6 MB</em></a></li>
             <li><a href="https://github.com/iownmmiku/Shiori/releases">查看全部版本（含预发布版）<em>GitHub Releases</em></a></li>
           </ul>
         </article>
