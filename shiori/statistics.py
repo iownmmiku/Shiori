@@ -155,7 +155,8 @@ def snapshot(store,settings,days=1,*,now=None):
     trend=[{'at':datetime.fromtimestamp(hour*3600,timezone.utc).isoformat(),
             'label':datetime.fromtimestamp(hour*3600,zone).strftime('%m-%d %H:%M'),
             'messages':counts.get(hour,0),'tokens':tokens.get(hour,0)} for hour in range(first,last+1)]
-    return {'days':days,'timezone':str(zone),'start':params[0],'end':params[1],
+    from .observations import comparisons, spending, diagnostics
+    return {'diagnostics': diagnostics(store, params), 'performance': comparisons(store, params), 'spending': spending(store, settings, now), 'days':days,'timezone':str(zone),'start':params[0],'end':params[1],
             'messages_total':int(messages_total),'period_messages':sum(counts.values()),'tokens_today':int(today),
             'platforms':[{'platform':row[0],'messages':int(row[1])} for row in platforms],
             'models':[{'provider_id':row[0],'model':row[1],'calls':int(row[2]),'tokens':int(row[3] or 0)} for row in model_rows],

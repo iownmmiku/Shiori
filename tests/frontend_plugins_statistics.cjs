@@ -24,7 +24,13 @@ async function main(){
   await actions.handleSubmit('chat',{values:{}});assert.equal(fallback.at(-1)[0],'chat');
   await actions.handleAction('plugin-enable',{dataset:{id:plugin.id,enabled:'true'}});assert.equal(calls.at(-1)[1].body.enabled,true);
   await actions.handleSubmit('plugin-run',{dataset:{id:plugin.id},values:{input:'{"test":1}'}});assert.equal(calls.at(-1)[1].body.input.test,1);assert.equal(sandbox.state.page,'jobs');
-  let stats=await sandbox.window.ShioriStatistics.render();assert.match(stats,/采样中/);assert.match(stats,/&lt;img src=x&gt;/);assert.match(stats,/首个有效内容延迟：未采集/);assert.match(stats,/待核实消费/);
+  metrics.diagnostics={failures:2,cancelled:7,unknown:1,retries:1,
+    requests:[{reason:'stream_stalled',purpose:'chat',model:'<img src=oops>',count:2,last:'2026-01-01T00:00:00Z'}],
+    events:[{kind:'loop_stall',count:1,longest:2.99,last:'2026-01-01T00:00:00Z'}]};
+  let stats=await sandbox.window.ShioriStatistics.render();
+  assert.match(stats,/运行异常诊断/);assert.match(stats,/流式停滞/);assert.match(stats,/2.99 秒/);
+  assert.match(stats,/取消 7 次/);assert.doesNotMatch(stats,/<img src=oops>/);
+  assert.match(stats,/采样中/);assert.match(stats,/&lt;img src=x&gt;/);assert.match(stats,/首个有效内容延迟：未采集/);assert.match(stats,/待核实消费/);
   await actions.handleAction('statistics-period',{dataset:{days:'7'}});assert.equal(sandbox.state.statisticsDays,7);
   sandbox.state.page='statistics';sandbox.window.ShioriStatistics.afterRender();assert.equal(timers.size,1);
   sandbox.state.page='chat';sandbox.window.ShioriStatistics.afterRender();assert.equal(timers.size,0);

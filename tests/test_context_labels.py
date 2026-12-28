@@ -198,6 +198,18 @@ async def test_a_merged_group_round_is_told_not_to_write_asides_or_qq_numbers(se
     merged = text({'originals': []})
     assert '不要写“（对着某人）”这类括号说明' in merged and '不要写出任何人的QQ号' in merged
     assert '（对着某人）' not in text(None)
+    assert '按话题或问题顺序分段' in merged
+    assert '不要用人名' in text(None) and '用对方的称呼开头' not in merged
+
+
+def test_qq_salutation_preserves_actual_names_and_quotes():
+    from shiori.chat import _address_pattern
+    records = [dict(role='user',metadata=dict(sender_name=x)) for x in ('小林','A.B','今天')]
+    pattern = _address_pattern(records, '在吗')
+    assert pattern.sub('', '小林，在线。\n@A.B：我也看到了。') == '在线。\n我也看到了。'
+    for line in ('这是小林的提议。', '“小林，早安”', '今天，天气很好。', 'AxB：保留', '小林'):
+        assert pattern.sub('', line) == line
+    assert _address_pattern(records, '请原样复述') is None
 
 
 @pytest.mark.anyio

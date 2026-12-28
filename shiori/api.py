@@ -85,7 +85,8 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
     chat.notify_admins = lambda text: alerts.notice('jargon_digest', text)
     chat.prescreen_result = alerts.prescreen_result
     from .topic_starter import TopicStarter
-    topic_starter = TopicStarter(store, settings, provider, onebot.send,
+    topic_starter = TopicStarter(store, settings, provider, onebot.send, schedule=chat.character_schedule, mood=chat.mood,
+                                 history=chat._history,
                                  allowed=lambda scope_id: chat.social._allowed(scope_id),
                                  connected=lambda: bool(onebot.status().get('connected')),
                                  note_reply=lambda *args, **kwargs: chat.social.note_reply(*args, **kwargs))
@@ -123,8 +124,13 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
         from .retention import EventRetention
         retention = EventRetention(store)
         starter = asyncio.create_task(start_when_ready()) if start_workers else None
+        from .observations import watch_spending
+        spending_task = asyncio.create_task(watch_spending(store, settings)) if start_workers else None
         audit = asyncio.create_task(monitor(store, settings, consistency_checks)) if start_workers else None
         yield
+        if spending_task:
+            spending_task.cancel()
+            await asyncio.gather(spending_task, return_exceptions=True)
         if audit:
             audit.cancel()
             await asyncio.gather(audit, return_exceptions=True)
@@ -371,6 +377,19 @@ def create_app(data_dir=None, *, start_workers=True, allow_remote=False):
                                  'memory_review': True, 'knowledge': True, 'persona_knowledge': True, 'memory_spaces': True, 'planner': True, 'output_segments': True,
                                  'social': True, 'model_pool': True, 'context_digest': True, 'expressions': True, 'diagnostics': True, 'documents': ['txt', 'md', 'csv', 'json', 'pdf', 'docx'],
                                  'qq_adapters': ['napcat', 'snowluma', 'official']}, 'warning': settings.warning}
+
+    @app.get('/api/topic-starter')
+    async def opening_report():
+        return await asyncio.to_thread(topic_starter.report)
+
+    @app.post('/api/topic-starter/{action}')
+    async def opening_action(action: str, payload: dict = Body(...)):
+        if action not in ('preview','send') or not isinstance(payload.get('scope_id'),str):
+            raise ValueError('无效的主动开场操作')
+        token=payload.get('token') if action=='send' else None
+        if action=='send' and not (isinstance(token,str) and token):
+            raise ValueError('请先预览开场白')
+        return await topic_starter.manual(payload['scope_id'],token)
 
     @app.get('/api/settings')
     async def get_settings():

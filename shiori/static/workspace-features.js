@@ -162,9 +162,27 @@ function plannerSection() {
 }
 
 function topicStarterSection() {
-  const t = state.settings.topic_starter || {};
-  return `<section class="panel settings-section" id="topic-starter-section"><div class="section-title"><span>${icon("spark")}</span><div><h2>冷场时主动开话题</h2><p>平时活跃的群安静了很久时，用人格的口吻说一句开场白。只在允许主动接话的 QQ 群里生效。</p></div>${tag("测试","gray")}</div><form data-form="topic-starter">${toggle("enabled","允许在安静的群里先开口","模型觉得没有自然的话可说时不会发。发出的话计入主动接话次数。",t.enabled === true)}<div class="form-grid">${field("quiet_minutes","群里安静多久后（分钟）",t.quiet_minutes ?? 180,"number","从最后一条消息算起。","min=\"30\" max=\"1440\"")}${field("gap_hours","同一个群两次开口至少间隔（小时）",t.gap_hours ?? 24,"number","默认每个群一天最多一次。","min=\"4\" max=\"168\"")}${field("start_hour","每天几点之后",t.start_hour ?? 10,"number","按设置的时区，0—23。","min=\"0\" max=\"23\"")}${field("end_hour","每天几点之前",t.end_hour ?? 22,"number","1—24；会话自己的静默时段仍然优先。","min=\"1\" max=\"24\"")}</div><p class="help-caption">最近三天消息不足 10 条的群不会触发；每五分钟检查一次，一次只在一个群开口。</p><div class="section-actions"><button class="btn primary" type="submit">保存主动开话题</button></div></form></section>`;
+  const t=state.settings.topic_starter||{};
+  function limits(prefix,title,v) {
+    const number=(key,label,value,min,max)=>field(prefix+key,label,v[key]??value,"number","",`min="${min}" max="${max}" required`);
+    return `<h3>${title}</h3><div class="form-grid">
+      ${number("quiet_minutes","至少静默（分钟）",180,30,1440)}
+      ${number("gap_hours","两次开场间隔（小时）",24,4,168)}
+      ${number("daily","每个会话每日上限",1,1,6)}
+      ${number("start_hour","开始钟点",10,0,23)}
+      ${number("end_hour","结束钟点（不含）",22,1,24)}
+      ${toggle(prefix+"adaptive","根据聊天习惯调整频率","非惯常时段或近期回应少时延后，不提前。",v.adaptive!==false)}
+      </div>`;
+  }
+  return `<section class="panel settings-section" id="topic-starter-section"><h2>冷场时主动开话题</h2>
+    <form data-form="topic-starter">
+    ${toggle("enabled","允许主动开场","遵守会话权限和静默时段。模型没有合适话题时会跳过。",t.enabled===true)}
+    ${field("private_ids","允许主动开场的私聊 QQ 号",(t.private_ids||[]).join(", "),"text","用逗号分隔，留空关闭私聊开场。私聊开场未获回复时不会追发。")}
+    ${limits("","QQ 群",t)}${limits("pm_","QQ 私聊",{...t,...t.private})}
+    <div class="section-actions"><button class="btn primary" type="submit">保存主动开话题</button></div>
+    </form></section>`;
 }
+
 
 function injectionSection() {
   const c = state.settings.injection_check || {};

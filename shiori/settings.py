@@ -56,6 +56,9 @@ def validate_search_endpoint(value):
 
 
 DEFAULTS = {
+    'tuning': {'stable_prefix': True, 'quick_chat': False, 'compact_memory': True,
+               'jargon_daily': 90, 'jargon_batch': 4, 'personal_mood': True,
+               'follow_up': True, 'spike_factor': 3},
     'bot_profiles': DEFAULT_PROFILES,
     'model': {'base_url': '', 'model': '', 'api_key': '', 'vision': False,
               'temperature': 0.7, 'top_p': 1.0, 'input_price': 0.0, 'output_price': 0.0, 'timeout_seconds':90,
@@ -288,6 +291,7 @@ HISTORY_DIR = 'settings-history'
 _HISTORY_ID = re.compile(r'\d{8}T\d{12}Z')
 _KEPT_ON_RESTORE = ('updates', 'webui')
 SECTION_LABELS = {
+    'tuning': '会话优化',
     'model': '默认模型', 'providers': '模型池', 'provider_sources': '供应商连接', 'routing': '任务分工',
     'search_providers': '网页搜索', 'mcp_servers': 'MCP 服务', 'onebot': 'QQ 连接', 'qq_official': 'QQ 官方机器人',
     'identity': '名称与触发', 'planner': '回复判断', 'prescreen': '快速预筛', 'alerts': '故障提醒', 'image_captions': '图片理解', 'injection_check': '注入判断', 'mood': '情绪', 'topic_starter': '主动开话题', 'memory': '记忆',
@@ -705,6 +709,13 @@ class Settings:
                 else:
                     updated[section] = bool(patch[section])
             model = updated['model']
+            tuning = updated['tuning']
+            for key in ('stable_prefix', 'quick_chat', 'compact_memory', 'personal_mood', 'follow_up'):
+                if type(tuning[key]) is not bool:
+                    raise ValueError('优化开关必须为布尔值')
+            for key, low, high in [('jargon_daily', 0, 10000), ('jargon_batch', 1, 12), ('spike_factor', 2, 20)]:
+                if type(tuning[key]) is not int or not low <= tuning[key] <= high:
+                    raise ValueError(f'{key} 必须在 {low} 到 {high} 之间')
             search = updated['search']
             if set(search) != set(DEFAULTS['search']):
                 raise ValueError('搜索设置包含不支持的字段')

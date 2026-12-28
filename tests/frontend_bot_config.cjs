@@ -57,6 +57,13 @@ async function main(){
     sandbox.state.botTab=tab;const html=await render();has(html,ids);
     for(const [other,otherIds] of Object.entries(expected))if(other!==tab)otherIds.filter(id=>!ids.includes(id)).forEach(id=>assert.ok(!html.includes(`<section id="${id}">`),`${id} must not be on ${tab}`));
   }
+  const originalApi=sandbox.api;
+  sandbox.api=async url=>url==='/api/topic-starter'?[{scope_id:'qq:private:123456',private:true,score:75,reason:'可以开场',motive:'延续',basis:['联系人情绪'],samples:2,replies:1,turns:3,tokens:321}]:{};
+  sandbox.e=String;
+  sandbox.state.botTab='openings';
+  const report=await render();
+  assert.match(report,/123456/);assert.match(report,/50%/);assert.match(report,/321 Token/);
+  sandbox.api=originalApi;
   sandbox.state.botTab='talk';assert.match(await render(),/高级 · 判断频率与开销/);
   for(const [old,now] of [['reply','talk'],['computer','safety'],['nonsense','basic']]){
     sandbox.state.botTab=old;await render();assert.equal(sandbox.state.botTab,now,`${old} opens ${now}`);

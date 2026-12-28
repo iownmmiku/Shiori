@@ -191,7 +191,31 @@ def request_timeout(config):
     return httpx.Timeout(seconds, connect=min(12, seconds))
 
 
-BACKGROUND_PURPOSES = {'knowledge', 'memory_extract', 'relation_summary', 'memory_consolidation', 'memory_recheck', 'jargon_recheck', 'memory', 'jargon_learning', 'expression_learning', 'context_digest', 'distillation', 'sticker_vision', 'sticker_select', 'embedding_index', 'schedule', 'schedule_diary', 'schedule_adaptive'}
+_simple_turn = ContextVar('simple_turn', default=False)
+
+
+@contextmanager
+def simple_turn(enabled):
+    token = _simple_turn.set(enabled)
+    try:
+        yield
+    finally:
+        _simple_turn.reset(token)
+
+
+_mood_work = ContextVar('mood_work', default=False)
+
+
+@contextmanager
+def mood_work():
+    token = _mood_work.set(True)
+    try:
+        yield
+    finally:
+        _mood_work.reset(token)
+
+
+BACKGROUND_PURPOSES = {'topic_starter', 'knowledge', 'memory_extract', 'relation_summary', 'memory_consolidation', 'memory_recheck', 'jargon_recheck', 'memory', 'jargon_learning', 'expression_learning', 'context_digest', 'distillation', 'sticker_vision', 'sticker_select', 'embedding_index', 'schedule', 'schedule_diary', 'schedule_adaptive'}
 _queue_wait_ms = ContextVar('model_queue_wait_ms', default=0)
 _request_trace = ContextVar('model_request_trace', default=None)
 
@@ -252,6 +276,29 @@ def _uncertain_fallback(cfg, purpose, messages):
         message.get('role') == 'tool' or message.get('tool_calls') for message in messages)
 
 
+def _stream_policy(candidate, slow, purpose, has_backup):
+    """Tighten only opted-in live streams with a viable alternative after a recent stall."""
+    if not (slow and purpose == 'chat' and has_backup and candidate.get('timeout_fallback')
+            and candidate.get('stream_mode', 'off') != 'off'):
+        return candidate
+    first = candidate.get('first_token_timeout_seconds', 90)
+    return dict(candidate, first_token_timeout_seconds=min(first, max(12, round(first * .65)), 25))
+
+
+_provider_deadlines = ContextVar('provider_deadlines', default=())
+
+
+@asynccontextmanager
+async def _provider_timeout(deadline):
+    # Settlement happens before asyncio translates its cancellation to TimeoutError.
+    async with asyncio.timeout_at(deadline) as timer:
+        handle = _provider_deadlines.set((*_provider_deadlines.get(), (asyncio.current_task(), timer)))
+        try:
+            yield timer
+        finally:
+            _provider_deadlines.reset(handle)
+
+
 def _request_termination(error):
     if isinstance(error, asyncio.CancelledError):
         state = _request_trace.get()
@@ -260,7 +307,11 @@ def _request_termination(error):
         deadline = state.get('_deadline') if state else None
         guard = state.get('_timeout_guard') if state else None
         expired = guard.expired() if guard is not None else deadline is not None and asyncio.get_running_loop().time() >= deadline
-        return 'planner_deadline' if expired else 'cancelled'
+        if expired:
+            return 'planner_deadline'
+        if any(owner is asyncio.current_task() and timer.expired() for owner, timer in _provider_deadlines.get()):
+            return 'provider_timeout'
+        return 'cancelled'
     if isinstance(error, ProviderTimeoutError):
         return 'stream_stalled' if isinstance(error.__cause__, StreamStalledError) else 'provider_timeout'
     if isinstance(error, ProviderStreamError):
@@ -497,6 +548,7 @@ class Provider:
         self._scheduler = _ModelScheduler(self)
         self._reservations = {}
         self._health = {}
+        self._slow_until = {}
         self._plain_writers = set()     # (connection, model) whose last answer had no thoughts in it (early_part.py)
         # alerts.py listens here: (model id, name, succeeded, reason).
         self.on_model_result = None
@@ -597,7 +649,8 @@ class Provider:
             if purpose == 'planner':
                 entry = await self._scheduler.acquire(key, False, priority=5)
             else:
-                entry = await self._scheduler.acquire(key, purpose in BACKGROUND_PURPOSES)
+                background = purpose in BACKGROUND_PURPOSES or (purpose == 'gate' and _mood_work.get())
+                entry = await self._scheduler.acquire(key, background)
         finally:
             # A cancelled/expired waiter still spent time in the queue, even
             # though it never reserved budget or obtained a dispatch slot.
@@ -762,7 +815,7 @@ class Provider:
             raise ProviderError('模型总等待时限须为5—1800秒的整数')
         reserve_at = started + seconds - min(FALLBACK_RESERVE_SECONDS, seconds * .3)
         try:
-            async with asyncio.timeout_at(started + seconds):
+            async with _provider_timeout(started + seconds):
                 result = await self._complete_candidates(messages, reserve_at=reserve_at,
                                                          tools=tools, config=config, purpose=purpose,
                                                          scope_id=scope_id, max_tokens=max_tokens, before_send=before_send)
@@ -804,9 +857,18 @@ class Provider:
                 item = resolve_model(cfg, purpose, model_id=provider_id) if provider_id in by_id else None
                 if item and item.get('enabled', True) and provider_id != primary.get('id'):
                     candidates.append(item)
+        # Reorder existing candidates only. Guard each against its original role.
+        quick = (purpose == 'chat' and config is None and _simple_turn.get()
+                 and cfg.get('tuning', {}).get('quick_chat') and len(candidates) > 1
+                 and not self.store.get_scope(scope_id).get('model_id')
+                 and (not tools or candidates[1].get('tools', True))
+                 and all(isinstance(m.get('content'), str) and not m.get('tool_calls') for m in messages))
+        if quick:
+            candidates[0], candidates[1] = candidates[1], candidates[0]
         last_error = None
         early = listener() if purpose == 'chat' else None
         image_request = any(isinstance(m.get('content'), list) and any(p.get('type') == 'image_url' for p in m['content'] if isinstance(p, dict)) for m in messages)
+        fallback_reason = 'unavailable'
         for index, candidate in enumerate(candidates):
             if purpose == 'chat': emit_preview('reset')
             key = candidate.get('id', 'default')
@@ -818,6 +880,7 @@ class Provider:
             if config is None and state.get('until', 0) > time.monotonic():
                 last_error = ProviderError('模型暂时熔断，请稍后重试或在模型池手动测试连接。', retryable=True)
                 last_error.circuit_open = True
+                fallback_reason = 'circuit_open'
                 continue
             state['last_attempt_at'] = datetime.now(timezone.utc).isoformat()
             def guard(candidate=candidate, index=index):
@@ -829,8 +892,10 @@ class Provider:
                     return False
                 if not self._same_model(route_snapshot, self.resolve(purpose, scope_id)):
                     return False
-                current = self.resolve(purpose, scope_id) if index == 0 else resolve_model(current_cfg, purpose, model_id=candidate.get('id'))
-                if index and candidate.get('id') not in current_cfg.get('routing', {}).get('fallback', []):
+                if quick and (not current_cfg.get('tuning', {}).get('quick_chat') or self.store.get_scope(scope_id).get('model_id')):
+                    return False
+                current = self.resolve(purpose, scope_id) if candidate is primary else resolve_model(current_cfg, purpose, model_id=candidate.get('id'))
+                if candidate is not primary and candidate.get('id') not in current_cfg.get('routing', {}).get('fallback', []):
                     return False
                 return self._same_model(candidate, current)
             try:
@@ -841,11 +906,19 @@ class Provider:
                                 and self._health.get(later['id'], {}).get('until', 0) <= time.monotonic()
                                 for later in candidates[index + 1:])):
                     deadline = reserve_at
+                signature = (key, candidate.get('base_url'), candidate.get('model'))
+                slow = self._slow_until.get(signature, 0) > time.monotonic()
+                can_switch = deadline is not None and not image_request and any(
+                    later.get('enabled', True) and later.get('model') and later.get('base_url')
+                    and (not tools or later.get('tools', True))
+                    and self._health.get(later['id'], {}).get('until', 0) <= time.monotonic()
+                    for later in candidates[index + 1:])
+                policy = _stream_policy(candidate, slow, purpose, can_switch)
                 try:
-                    async with asyncio.timeout_at(deadline) as watch, self._provider_slot(candidate, purpose):
+                    async with _provider_timeout(deadline) as watch, self._provider_slot(candidate, purpose):
                         self._check_send(guard)
                         result = await self._complete(messages, tools=tools if candidate.get('tools', True) else None,
-                                                      config=candidate, purpose=purpose, scope_id=scope_id, max_tokens=max_tokens, before_send=guard)
+                                                      config=policy, purpose=purpose, scope_id=scope_id, max_tokens=max_tokens, before_send=guard)
                         # An in-flight response may arrive after its connection,
                         # selected session model, or initiating authority changed.
                         # Usage has already been settled by _complete; keep that
@@ -860,6 +933,12 @@ class Provider:
                     raise ProviderTimeoutError('模型等待超时，已为备用模型预留时间。', retryable=True) from exc
             except ProviderError as exc:
                 state['last_error'] = str(exc)
+                fallback_reason = _request_termination(exc)
+                if (config is None and purpose == 'chat' and isinstance(exc, ProviderTimeoutError)
+                        and candidate.get('timeout_fallback')):
+                    now = time.monotonic()
+                    self._slow_until = {k:v for k,v in self._slow_until.items() if v > now}
+                    self._slow_until[signature] = now + 300
                 if config is None:
                     self._report_result(key, candidate, exc)
                 # A health failure and permission to repeat an uncertain
@@ -870,11 +949,13 @@ class Provider:
                         and (exc.retryable or isinstance(exc, (ProviderTimeoutError, ProviderConnectionError)))):
                     state['failures'] += 1
                     if state['failures'] >= 2:
-                        state['until'] = time.monotonic() + 30
+                        state['until'] = time.monotonic() + 30 * (2 ** min(3, state['failures'] - 2))
                 last_error = exc
                 if not exc.retryable or early is not None and early.taken:
                     raise       # or its first message is in the chat: no other answer may follow that
                 continue
+            if purpose == 'chat' and config is None:
+                self._slow_until.pop(signature, None)
             state.update(failures=0, last_error='', last_success_at=datetime.now(timezone.utc).isoformat(), until=0)
             if config is None:
                 self._report_result(key, candidate, None)
@@ -882,8 +963,9 @@ class Provider:
             current = resolve_model(current_cfg, purpose, model_id=key)
             if result.get('tool_calls') and (not current or not tools or not candidate.get('tools', True) or not current.get('tools', True) or not current.get('enabled', True)):
                 raise ProviderError('实际响应模型未获准使用工具，返回的工具请求未执行。')
-            if index:
-                self.store.add_event('model', f'主模型暂不可用，本次使用已配置备用模型：{candidate.get("name", key)}')
+            if index and candidate is not primary:
+                self.store.add_event('model', f'主模型暂不可用，本次使用已配置备用模型：{candidate.get("name", key)}',
+                                     reason=fallback_reason, purpose=purpose)
             return result
         raise last_error or ProviderError('没有可用的模型，请检查任务路由与模型能力。')
 
@@ -1181,6 +1263,8 @@ class Provider:
             if purpose == 'chat' and ttft_ms is not None:
                 first_token(ttft_ms)
             record['prefix_audit'] = prefix_change
+            if purpose == 'chat' and _simple_turn.get():
+                record['simple_turn'] = True
             cached = cached_input_tokens(raw_usage, input_tokens)
             if cached is not None:
                 record['cached_input_tokens'] = cached

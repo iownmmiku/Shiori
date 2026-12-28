@@ -119,15 +119,28 @@ class Mood:
             minutes = (self.clock() - float(entry.get('at', self.clock()))) / 60
             return decayed(entry.get('feelings') or {}, minutes)
 
-    def note(self, persona_id):
-        return describe(self.current(persona_id))
+    @staticmethod
+    def _contact(scope_id, user_id):
+        import hashlib
+        return hashlib.sha256(json.dumps([scope_id, str(user_id)]).encode()).hexdigest()
+
+    def note(self, persona_id, scope_id=None, user_id=None):
+        if scope_id is None:
+            return describe(self.current(persona_id))
+        with self._lock:
+            contacts = self._state.get(persona_id, {}).get('contacts', {})
+            entry = contacts.get(self._contact(scope_id, user_id))
+            if not entry:
+                return ''
+            minutes = (self.clock() - entry['at']) / 60
+            return describe(decayed(entry['feelings'], minutes))
 
     def causes(self, persona_id, scope_id):
         with self._lock:
             return [dict(c) for c in self._state.get(persona_id, {}).get('causes', [])
                     if c['scope'] == scope_id]
 
-    def feel(self, persona_id, impulses, weight, *, source=None, scope_id=None):
+    def feel(self, persona_id, impulses, weight, *, source=None, scope_id=None, user_id=None):
         with self._lock:
             old = self._state.get(persona_id, {})
             seen = old.get('seen', [])
@@ -137,14 +150,25 @@ class Mood:
             feelings = stirred(before, impulses, weight)
             causes = list(old.get('causes', []))
             now = self.clock()
+            contacts = dict(old.get('contacts', {}))
+            if scope_id and user_id is not None:
+                key = self._contact(scope_id, user_id)
+                previous = contacts.pop(key, {})
+                prior = decayed(previous.get('feelings', {}), (now-previous.get('at', now))/60)
+                local = stirred(prior, impulses, weight)
+                contacts[key] = dict(at=now, feelings=local)
+                while len(contacts) > 256:
+                    contacts.pop(next(iter(contacts)))
+            else:
+                prior, local = before, feelings
             if source:
                 seen = (seen + [source])[-512:]
-                delta = {k: round(v - before.get(k, 0), 4) for k, v in feelings.items()}
+                delta = {k: round(v - prior.get(k, 0), 4) for k, v in local.items()}
                 key = max(delta, key=delta.get)
                 if delta[key] > 0:
                     causes.append(dict(source=source, scope=scope_id, at=now, emotion=key, reason=impulses.get('cause', '互动'), delta=delta[key]))
                     causes = sorted(causes, key=lambda c: (c['delta'] / (1 + max(0, now-c['at'])/3600), c['at']), reverse=True)[:8]
-            self._state[persona_id] = {'at': now, 'seen': seen, 'causes': causes,
+            self._state[persona_id] = {'at': now, 'seen': seen, 'causes': causes, 'contacts': contacts,
                                        'feelings': {name: round(value, 4) for name, value in feelings.items()}}
             temporary = self.path.with_name(self.path.name + '.tmp')
             temporary.write_text(json.dumps(self._state, ensure_ascii=False), 'utf-8')

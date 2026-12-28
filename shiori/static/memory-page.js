@@ -240,7 +240,7 @@ window.ShioriReview=(()=>{
         ${button("撤销整轮合并","review-revert","small","",`data-run="${e(run.run_id)}" ${busy?"disabled":""}`)}
       </details>`).join("")}
       <h3>人格一致性 · ${audit.count} 项待核对</h3>
-      <p>每日检查称呼、关系、语气和长期记忆中同一属性的不同说法。私聊还会检查最近 5 条回复中的禁用称呼和简短偏好，仅作提示。最多显示 20 项。</p>
+      <p>每天及人格、模型变更后检查称呼、关系、语气、记忆冲突。另查近期 ${e(audit.samples||0)} 条回复的身份、来源与内部标记。私聊还会检查最近 5 条回复中的禁用称呼和简短偏好，仅作提示。最多显示 20 项。</p>
       ${scheduled?`<p>上次定时检查 · ${e(new Date(scheduled.checked_at).toLocaleString())} · ${scheduled.count} 项</p>`:""}
       ${audit.issues.map(issue=>`<details><summary>${e(issue.label)} · ${e(issue.user)}</summary>${list(issue.examples)}</details>`).join("")}`;
   }

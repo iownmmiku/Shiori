@@ -524,6 +524,7 @@ def test_steady_trickle_reserves_time_only_for_usable_backup(setup_provider, bac
     assert stream.closed and not provider._reservations and provider._global_gate.active == 0
     usage = store.list_usage()
     assert len(usage) == len(seen) and sum(bool(u.get('unconfirmed')) for u in usage) == 1
+    assert [u['termination_reason'] for u in usage if u.get('unconfirmed')] == ['provider_timeout']
 
 
 def test_total_model_deadline_cleans_up_unknown_request(setup_provider):

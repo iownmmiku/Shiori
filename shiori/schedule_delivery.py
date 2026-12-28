@@ -375,9 +375,12 @@ class ScheduleDelivery:
         if (self._stopping or not service or not self.connected() or getattr(self.flow, '_closed', False)
                 or self.flow.settings.get().get('paused')):
             return
-        config = service.get_settings()
+        config = await asyncio.to_thread(service.get_settings)
+        pending = await asyncio.to_thread(self._rows, 'pending')
+        if self._stopping or not self.connected() or self.flow.settings.get().get('paused'):
+            return
         seen = set()
-        for row in self._rows('pending'):
+        for row in pending:
             scope_id = row['scope_id']
             row = self._expire(row, now, float(config.get('queue_expire_hours', 72)) * 3600)
             if row is None:
