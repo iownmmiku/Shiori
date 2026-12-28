@@ -280,6 +280,8 @@ async def test_private_signals_and_dedup(tmp_path):
     payload=json.loads(writer.calls[0][0][1]['content'])
     assert '考试' in payload['reason'] and payload['mood']=='期待' and payload['schedule']=='排练'
     assert '聊到第' not in str(payload)
+    # Match the simulated clock even if test collection ran several minutes ago.
+    backdate(group.store, group.store.list_messages(sid, limit=1)[0], NOON)
     backdate(group.store,group.store.add_message(sid,'123456','user','我考完了'),NOON+timedelta(minutes=3))
     assert not await starter.tick(NOON+timedelta(hours=26))
     assert len(writer.calls)==2 and len(group.sent)==1

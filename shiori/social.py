@@ -2596,7 +2596,7 @@ class ConversationFlow:
 
     async def _wait_debounce(self, key, batch):
         scope_id, _user_id = key
-        while not batch['discarded']:
+        while True:
             # Recheck batch state on the loop after waiting for SQLite.
             scope = await asyncio.to_thread(self.store.get_scope, scope_id)
             if not self._debounce_current(key, batch, scope):
